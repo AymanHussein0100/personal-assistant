@@ -58,6 +58,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -91,6 +92,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -137,6 +140,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         chat.startActivityHandler = { intent -> startActivity(intent) }
+        chat.openFromNotification(intent)
         chat.checkOnLaunch()
         setContent {
             AppTheme {
@@ -146,6 +150,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        chat.onAppStarted()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        chat.openFromNotification(intent)
     }
 
     override fun onStop() {
@@ -250,6 +265,12 @@ private fun ChatScreen(chat: ChatViewModel) {
 
     chat.pendingMedia?.let { MediaConsentDialog(chat) }
 
+    if (chat.screen == Screen.Threads) {
+        BackHandler { chat.closeThreads() }
+        ThreadsScreen(chat, snackbarHost)
+        return
+    }
+
     if (chat.screen == Screen.Profile) {
         BackHandler { chat.closeProfile() }
         ProfileScreen(chat, snackbarHost)
@@ -322,6 +343,7 @@ private fun ChatScreen(chat: ChatViewModel) {
                         MenuItem(AppIcons.Settings, stringResource(R.string.menu_settings)) { menuOpen = false; chat.openSettings() }
                         MenuItem(AppIcons.Download, stringResource(R.string.menu_check_update)) { menuOpen = false; chat.checkForUpdate(manual = true) }
                         MenuItem(AppIcons.Notifications, stringResource(R.string.schedule_button)) { menuOpen = false; chat.runNotificationTest() }
+                        MenuItem(AppIcons.Description, stringResource(R.string.menu_chats)) { menuOpen = false; chat.openThreads() }
                         MenuItem(AppIcons.Delete, stringResource(R.string.menu_clear_chat)) { menuOpen = false; chat.clearChat() }
                     }
                 }
@@ -340,6 +362,7 @@ private fun ChatScreen(chat: ChatViewModel) {
                 if (chat.messages.isEmpty()) {
                     EmptyState(chat)
                 } else {
+                    key(chat.activeThreadId) {
                     MessageList(
                         chat,
                         modifier = Modifier.fillMaxSize(),
@@ -351,6 +374,7 @@ private fun ChatScreen(chat: ChatViewModel) {
                             }
                         }
                     )
+                    }
                 }
                 SnackbarHost(snackbarHost, modifier = Modifier.align(Alignment.BottomCenter)) { AppSnackbar(it) }
             }
@@ -491,14 +515,31 @@ private fun BannerText(text: String) {
 
 @Composable
 private fun MessageList(chat: ChatViewModel, modifier: Modifier, onAddEvent: (Long) -> Unit) {
-    val listState = rememberLazyListState()
+    val threadId = chat.activeThreadId
+    val listState = remember(threadId) { LazyListState(chat.scrollFor(threadId)) }
     val count = chat.messages.size
     val lastText = chat.messages.lastOrNull()?.text
     val reduce = LocalReduceMotion.current
-    LaunchedEffect(count, lastText) {
+    var restored by remember(threadId) { mutableStateOf(false) }
+    // Each conversation reopens where he left it. Only new messages pull the list down.
+    LaunchedEffect(count, lastText, threadId) {
+        if (!restored) {
+            restored = true
+            return@LaunchedEffect
+        }
         if (count > 0) {
             if (reduce) listState.scrollToItem(count - 1) else listState.animateScrollToItem(count - 1)
         }
+    }
+    DisposableEffect(threadId) {
+        onDispose { chat.rememberScroll(threadId, listState.firstVisibleItemIndex) }
+    }
+    // A notification tap asks for one specific message instead of the newest one.
+    LaunchedEffect(chat.pendingScrollId) {
+        val id = chat.pendingScrollId ?: return@LaunchedEffect
+        val index = chat.messages.indexOfFirst { it.id == id }
+        if (index >= 0) listState.scrollToItem(index)
+        chat.clearPendingScroll()
     }
     LazyColumn(
         state = listState,
@@ -598,7 +639,7 @@ private fun Bubble(
                 }
             }
         }
-        if (!msg.thinking) {
+        if (!msg.thinking && !msg.streaming) {
             Text(
                 DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(msg.timeMillis)),
                 color = Palette.TextSecondary,
@@ -1036,6 +1077,145 @@ private fun SettingsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState)
             }
             TextButton(onClick = { openUrl(FreeTier.USAGE_URL) }) { Text(stringResource(R.string.usage_open_ai_studio), color = Palette.Accent) }
             TextButton(onClick = { openUrl(FreeTier.RATE_LIMIT_URL) }) { Text(stringResource(R.string.usage_open_limits_doc), color = Palette.Accent) }
+        }
+    }
+}
+
+/** How a conversation's last use reads: a clock time today, "Yesterday", or a date. */
+private fun threadTime(ms: Long): String {
+    val now = java.util.Calendar.getInstance()
+    val then = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+    val sameDay = now.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR) &&
+        now.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)
+    val yesterday = now.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR) &&
+        now.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR) + 1
+    return when {
+        sameDay -> java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date(ms))
+        yesterday -> "Yesterday"
+        else -> java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(Date(ms))
+    }
+}
+
+@Composable
+private fun ThreadsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState) {
+    var renaming by remember { mutableStateOf<ChatThread?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deleting by remember { mutableStateOf<ChatThread?>(null) }
+
+    renaming?.let { thread ->
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            containerColor = Palette.SurfaceHigh,
+            title = { Text(stringResource(R.string.rename_title), color = Palette.Text) },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    colors = fieldColors()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    chat.renameThread(thread.id, renameText)
+                    renaming = null
+                }) { Text(stringResource(R.string.rename_save), color = Palette.Accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renaming = null }) { Text(stringResource(R.string.event_cancel), color = Palette.TextSecondary) }
+            }
+        )
+    }
+
+    deleting?.let { thread ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            containerColor = Palette.SurfaceHigh,
+            title = { Text(stringResource(R.string.delete_thread_title), color = Palette.Text) },
+            text = { Text(stringResource(R.string.delete_thread_body, thread.title), color = Palette.TextSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = null
+                    chat.deleteThread(thread.id)
+                }) { Text(stringResource(R.string.delete_thread), color = Palette.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.event_cancel), color = Palette.TextSecondary) }
+            }
+        )
+    }
+
+    Scaffold(
+        containerColor = Palette.Background,
+        snackbarHost = { SnackbarHost(snackbarHost) { AppSnackbar(it) } },
+        topBar = {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(Palette.SurfaceDeep).statusBarsPadding().padding(horizontal = Space.half, vertical = Space.half),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { chat.closeThreads() }) {
+                    Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.back), tint = Palette.Text)
+                }
+                Text(
+                    stringResource(R.string.threads_title),
+                    color = Palette.Text,
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { chat.newChat() }) {
+                    Text(stringResource(R.string.new_chat), color = Palette.Accent, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    ) { padding ->
+        if (chat.threads.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                Text(stringResource(R.string.threads_empty), color = Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium)
+            }
+            return@Scaffold
+        }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
+            contentPadding = PaddingValues(Space.x1)
+        ) {
+            items(chat.threads, key = { it.id }) { t ->
+                val active = t.id == chat.activeThreadId
+                Surface(
+                    color = if (active) Palette.SurfaceHigh else Color.Transparent,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = Space.half)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { chat.switchTo(t.id) }
+                ) {
+                    Row(modifier = Modifier.padding(start = Space.x2, top = Space.x1, bottom = Space.x1, end = Space.half), verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                t.title.ifBlank { stringResource(R.string.thread_untitled) },
+                                color = if (active) Palette.TextStrong else Palette.Text,
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                t.preview.ifBlank { stringResource(R.string.thread_no_messages) },
+                                color = Palette.TextSecondary,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(threadTime(t.updatedAt), color = Palette.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                        IconButton(onClick = { renaming = t; renameText = t.title }) {
+                            Icon(AppIcons.Description, contentDescription = stringResource(R.string.rename), tint = Palette.TextSecondary, modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(onClick = { deleting = t }) {
+                            Icon(AppIcons.Delete, contentDescription = stringResource(R.string.delete_thread), tint = Palette.TextSecondary, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
         }
     }
 }

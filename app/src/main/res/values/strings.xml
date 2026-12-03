@@ -260,4 +260,30 @@
     <string name="profile_saved">Profile saved. I will use it from now on.</string>
     <string name="profile_cleared">Profile cleared.</string>
     <string name="profile_summary_title">What I will read</string>
+    <!-- v0.8: streaming and notifications -->
+    <string name="notify_channel">Assistant</string>
+    <string name="notify_channel_description">A reply that arrived while you were away, and a card that is waiting for your answer. Separate from reminders.</string>
+    <string name="notify_reply_title">Personal Assistant</string>
+    <string name="notify_answer_title">Needs your answer</string>
+    <string name="notify_answer_event">%1$s is waiting for your confirmation</string>
+    <string name="thinking">Thinking</string>
+    <string name="thinking_elapsed">%1$s · %2$ds</string>
+    <!-- v0.8: conversations -->
+    <string name="menu_chats">Chats</string>
+    <string name="threads_title">Chats</string>
+    <string name="threads_empty">No conversations yet.</string>
+    <string name="new_chat">New chat</string>
+    <string name="thread_untitled">New chat</string>
+    <string name="thread_no_messages">No messages yet</string>
+    <string name="preview_voice">Voice note</string>
+    <string name="preview_image">Photo</string>
+    <string name="preview_event">Calendar event</string>
+    <string name="rename">Rename</string>
+    <string name="rename_title">Rename chat</string>
+    <string name="rename_save">Save</string>
+    <string name="thread_renamed">Renamed</string>
+    <string name="delete_thread">Delete</string>
+    <string name="delete_thread_title">Delete this chat?</string>
+    <string name="delete_thread_body">%1$s and its messages will be deleted from this phone. You can undo right after.</string>
+    <string name="thread_deleted">Chat deleted</string>
 </resources>

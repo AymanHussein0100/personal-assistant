@@ -113,6 +113,7 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
         userText: String,
         media: List<MediaPart> = emptyList(),
         rules: String = "",
+        onText: suspend (text: String) -> Unit = {},
         onTool: suspend (name: String, args: JSONObject) -> JSONObject
     ): GeminiResult {
         if (!Regex("[A-Za-z0-9._-]{2,60}").matches(model)) return GeminiResult.Failure("The model name in Settings is not valid.")
@@ -149,34 +150,24 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
                     .put("tools", tools())
                 // A small thinking budget on models that support it, so harder requests get a moment of
                 // thought without a slow, quota-burning answer. Lite models do not take this field.
-                thinkingBudget(model)?.let { budget ->
+                thinkingBudget(model, userText)?.let { budget ->
                     body.put(
                         "generationConfig",
                         JSONObject().put("thinkingConfig", JSONObject().put("thinkingBudget", budget))
                     )
                 }
-                val resp = withContext(Dispatchers.IO) { post(apiKey, model, body.toString()) }
-                val candidate = resp.optJSONArray("candidates")?.optJSONObject(0)
-                    ?: return GeminiResult.Failure(blockedMessage(resp))
-                val content = candidate.optJSONObject("content")
-                val parts = content?.optJSONArray("parts")
-                if (parts == null || parts.length() == 0) {
+                val streamed = withContext(Dispatchers.IO) { stream(apiKey, model, body.toString(), onText) }
+                val parts = streamed.parts
+                if (parts.length() == 0) {
                     return GeminiResult.Failure(
-                        "Gemini sent an empty answer" + (candidate.optString("finishReason").takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: "") + ". Try rephrasing."
+                        "Gemini sent an empty answer" + (streamed.finishReason.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: "") + ". Try rephrasing."
                     )
                 }
-                val calls = ArrayList<JSONObject>()
-                val text = StringBuilder()
-                for (i in 0 until parts.length()) {
-                    val p = parts.getJSONObject(i)
-                    val fc = p.optJSONObject("functionCall")
-                    if (fc != null) calls += fc
-                    else if (!p.optBoolean("thought", false)) text.append(p.optString("text"))
-                }
-                if (calls.isEmpty()) {
-                    val out = text.toString().trim()
+                if (streamed.calls.isEmpty()) {
+                    val out = streamed.text.trim()
                     return if (out.isEmpty()) GeminiResult.Failure("Gemini sent an empty answer. Try rephrasing.") else GeminiResult.Text(out)
                 }
+                val calls = streamed.calls
                 // Keep the model's turn exactly as received (it can carry thought signatures), then answer its calls.
                 contents.put(JSONObject().put("role", "model").put("parts", parts))
                 val answers = JSONArray()
@@ -207,10 +198,27 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
     }
 
     /** Small thinking budget for models that accept one; null for the lite models and anything older. */
-    internal fun thinkingBudget(model: String): Int? {
+    internal fun thinkingBudget(model: String, text: String = ""): Int? {
         val m = model.lowercase()
         if (m.contains("lite") || m.contains("8b")) return null
+        if (!needsPlanning(text)) return null
         return if (m.contains("2.5") || m.startsWith("gemini-3")) 256 else null
+    }
+
+    /**
+     * Only requests that actually need a moment of thought get a thinking budget. Short messages and plain
+     * greetings skip it, so they answer fast and cheap.
+     */
+    internal fun needsPlanning(text: String): Boolean {
+        val t = text.trim()
+        if (t.length < 40) return false
+        if (t.length > 220) return true
+        val low = t.lowercase()
+        val words = listOf(
+            "plan", "schedule", "arrange", "organise", "organize", "compare", "decide", "figure",
+            "work out", "why", "explain", "summar", "step by step", "which is better", "should i", "help me"
+        )
+        return words.any { low.contains(it) }
     }
 
     private fun blockedMessage(resp: JSONObject): String {
@@ -218,28 +226,86 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
         return if (reason.isNotEmpty()) "Gemini did not answer that (blocked: $reason)." else "Gemini sent no answer. Try again."
     }
 
-    private fun post(apiKey: String, model: String, body: String): JSONObject {
-        val conn = (URL("$BASE$model:generateContent").openConnection() as HttpURLConnection).apply {
+    /** One streamed response: the text so far, the model's parts, any tool calls, and the finish reason. */
+    private class Streamed(
+        val text: String,
+        val parts: JSONArray,
+        val calls: List<JSONObject>,
+        val finishReason: String
+    )
+
+    /**
+     * Calls streamGenerateContent with server-sent events. Text goes to [onText] as it arrives, so the chat
+     * shows the answer being written instead of a blank wait. Tool calls and usage come from the same stream,
+     * so the tool loop behaves exactly as it did with the non-streaming call.
+     */
+    private suspend fun stream(
+        apiKey: String,
+        model: String,
+        body: String,
+        onText: suspend (String) -> Unit
+    ): Streamed {
+        val conn = (URL("$BASE$model:streamGenerateContent?alt=sse").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15_000
-            readTimeout = 60_000
+            readTimeout = 90_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "text/event-stream")
             setRequestProperty("x-goog-api-key", apiKey)
         }
         try {
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code in 200..299) {
-                val json = JSONObject(text)
-                UsageStore.recordSuccess(model, json.optJSONObject("usageMetadata"))
-                return json
+            if (code !in 200..299) {
+                val errText = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val message = describeError(code, errText, model)
+                UsageStore.recordFailure(if (code == 429) message else null)
+                throw HttpFailure(message)
             }
-            val message = describeError(code, text, model)
-            UsageStore.recordFailure(if (code == 429) message else null)
-            throw HttpFailure(message)
+            val text = StringBuilder()
+            val parts = JSONArray()
+            val calls = ArrayList<JSONObject>()
+            var finish = ""
+            var usage: JSONObject? = null
+            conn.inputStream.bufferedReader().use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val payload = line.removePrefix("data:").trim()
+                    if (payload.isEmpty() || payload == "[DONE]") continue
+                    val chunk = try {
+                        JSONObject(payload)
+                    } catch (e: Exception) {
+                        continue
+                    }
+                    chunk.optJSONObject("usageMetadata")?.let { usage = it }
+                    chunk.optJSONObject("promptFeedback")?.optString("blockReason")?.takeIf { it.isNotEmpty() }?.let {
+                        throw HttpFailure("Gemini did not answer that (blocked: $it).")
+                    }
+                    val candidate = chunk.optJSONArray("candidates")?.optJSONObject(0) ?: continue
+                    candidate.optString("finishReason").takeIf { it.isNotEmpty() }?.let { finish = it }
+                    val chunkParts = candidate.optJSONObject("content")?.optJSONArray("parts") ?: continue
+                    var grew = false
+                    for (i in 0 until chunkParts.length()) {
+                        val p = chunkParts.getJSONObject(i)
+                        parts.put(p)
+                        val fc = p.optJSONObject("functionCall")
+                        if (fc != null) {
+                            calls += fc
+                        } else if (!p.optBoolean("thought", false)) {
+                            val piece = p.optString("text")
+                            if (piece.isNotEmpty()) {
+                                text.append(piece)
+                                grew = true
+                            }
+                        }
+                    }
+                    if (grew) onText(text.toString())
+                }
+            }
+            UsageStore.recordSuccess(model, usage)
+            return Streamed(text.toString(), parts, calls, finish)
         } finally {
             conn.disconnect()
         }

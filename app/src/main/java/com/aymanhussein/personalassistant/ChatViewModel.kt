@@ -50,6 +50,7 @@ data class ChatMessage(
     val fromUser: Boolean,
     val timeMillis: Long = System.currentTimeMillis(),
     val thinking: Boolean = false,
+    val streaming: Boolean = false,
     val attachment: Attachment? = null,
     val voice: VoiceNote? = null,
     val event: EventProposal? = null,
@@ -57,11 +58,11 @@ data class ChatMessage(
     val ai: Boolean = false
 )
 
-enum class Screen { Chat, Settings, Permissions, Allowlist, Profile }
+enum class Screen { Chat, Settings, Permissions, Allowlist, Profile, Threads }
 
 enum class SnackKind { Success, Error, Info }
 
-enum class SnackAction { OpenSettings, OpenNotificationSettings, OpenExactAlarmSettings, UndoClear, OpenAppDetails, OpenInstallSettings, OpenPermissions, OpenAllowlist }
+enum class SnackAction { OpenSettings, OpenNotificationSettings, OpenExactAlarmSettings, UndoClear, OpenAppDetails, OpenInstallSettings, OpenPermissions, OpenAllowlist, UndoDeleteThread }
 
 data class SnackEvent(val message: String, val kind: SnackKind, val action: SnackAction? = null, val actionLabel: String? = null)
 
@@ -126,11 +127,205 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Set by the activity so the Clock and other apps open from a foreground context. */
     var startActivityHandler: ((Intent) -> Unit)? = null
 
+    /** True while the chat is actually on screen. Notifications are only posted when it is not. */
+    var appInForeground by mutableStateOf(false)
+        private set
+
+    /** A message the user tapped a notification for; the chat scrolls to it once and clears it. */
+    var pendingScrollId by mutableStateOf<Long?>(null)
+        private set
+
+    fun onAppStarted() {
+        appInForeground = true
+        Notify.clearAnswer(ctx())
+    }
+
+    fun openFromNotification(intent: Intent?) {
+        val id = intent?.getLongExtra(Notify.EXTRA_MESSAGE_ID, 0L) ?: 0L
+        if (id <= 0L) return
+        screen = Screen.Chat
+        pendingScrollId = id
+    }
+
+    fun clearPendingScroll() {
+        pendingScrollId = null
+    }
+
+    /** Every conversation, newest first. */
+    var threads by mutableStateOf<List<ChatThread>>(emptyList())
+        private set
+
+    /** The thread the chat screen is showing. */
+    var activeThreadId by mutableStateOf("")
+        private set
+
+    private var deletedThread: Pair<ChatThread, List<ChatMessage>>? = null
+    private val scrollByThread = HashMap<String, Int>()
+
     init {
         UsageStore.attach(app)
-        messages += ChatStore.load(app)
+        bootstrapThreads()
         rebuildHistory()
         cleanOrphans()
+    }
+
+    /**
+     * Loads the saved conversations. A single saved chat from an older version becomes the first thread,
+     * so nothing he already wrote is lost.
+     */
+    private fun bootstrapThreads() {
+        val c = ctx()
+        var list = ThreadsStore.loadThreads(c)
+        if (list.isEmpty()) {
+            val legacy = ChatStore.loadLegacy(c)
+            val firstUser = legacy.firstOrNull { it.fromUser && it.text.isNotBlank() }
+            val now = System.currentTimeMillis()
+            val id = "t" + now
+            val t = ChatThread(
+                id = id,
+                title = firstUser?.text?.trim()?.take(42)?.ifBlank { null } ?: ctx().getString(R.string.thread_untitled),
+                createdAt = now,
+                updatedAt = legacy.lastOrNull()?.timeMillis ?: now,
+                preview = previewOf(legacy)
+            )
+            ThreadsStore.saveMessages(c, id, legacy)
+            list = listOf(t)
+            ThreadsStore.saveThreads(c, list)
+            if (ChatStore.legacyFile(c).exists()) ChatStore.legacyFile(c).delete()
+        }
+        threads = list.sortedByDescending { it.updatedAt }
+        val saved = ThreadsStore.activeId(c)
+        val active = list.firstOrNull { it.id == saved } ?: threads.firstOrNull()
+        if (active != null) {
+            activeThreadId = active.id
+            ThreadsStore.setActive(c, active.id)
+            messages += ThreadsStore.loadMessages(c, active.id)
+        }
+    }
+
+    private fun previewOf(messages: List<ChatMessage>): String {
+        val last = messages.lastOrNull { !it.thinking } ?: return ""
+        return when {
+            last.voice != null -> ctx().getString(R.string.preview_voice)
+            last.attachment?.isImage == true -> ctx().getString(R.string.preview_image)
+            last.event != null -> ctx().getString(R.string.preview_event)
+            last.text.isNotBlank() -> last.text.trim().replace(Regex("\\s+"), " ").take(70)
+            else -> ""
+        }
+    }
+
+    // ---- conversations ----
+
+    fun openThreads() {
+        screen = Screen.Threads
+    }
+
+    fun closeThreads() {
+        screen = Screen.Chat
+    }
+
+    fun newChat() {
+        saveScroll()
+        commit()
+        val now = System.currentTimeMillis()
+        val id = "t" + now
+        val t = ChatThread(id, ctx().getString(R.string.thread_untitled), now, now)
+        threads = (listOf(t) + threads).sortedByDescending { it.updatedAt }
+        ThreadsStore.saveThreads(ctx(), threads)
+        ThreadsStore.saveMessages(ctx(), id, emptyList())
+        activeThreadId = id
+        ThreadsStore.setActive(ctx(), id)
+        messages.clear()
+        aiHistory.clear()
+        stopPlayback()
+        screen = Screen.Chat
+    }
+
+    fun switchTo(id: String) {
+        if (id == activeThreadId) {
+            screen = Screen.Chat
+            return
+        }
+        saveScroll()
+        commit()
+        activeThreadId = id
+        ThreadsStore.setActive(ctx(), id)
+        messages.clear()
+        messages += ThreadsStore.loadMessages(ctx(), id)
+        rebuildHistory()
+        screen = Screen.Chat
+    }
+
+    fun renameThread(id: String, title: String) {
+        val clean = title.trim().take(60)
+        if (clean.isEmpty()) return
+        threads = threads.map { if (it.id == id) it.copy(title = clean) else it }
+        ThreadsStore.saveThreads(ctx(), threads)
+        snack(ctx().getString(R.string.thread_renamed), SnackKind.Success)
+    }
+
+    /** Deletes a conversation after the UI asks. Kept in memory so the Snackbar can undo it. */
+    fun deleteThread(id: String) {
+        val t = threads.firstOrNull { it.id == id } ?: return
+        val msgs = ThreadsStore.loadMessages(ctx(), id)
+        deletedThread = t to msgs
+        val remaining = threads.filterNot { it.id == id }
+        threads = remaining
+        ThreadsStore.saveThreads(ctx(), threads)
+        ThreadsStore.deleteMessages(ctx(), id)
+        if (id == activeThreadId) {
+            val next = remaining.firstOrNull()
+            if (next != null) {
+                activeThreadId = next.id
+                ThreadsStore.setActive(ctx(), next.id)
+                messages.clear()
+                messages += ThreadsStore.loadMessages(ctx(), next.id)
+                rebuildHistory()
+            } else {
+                activeThreadId = ""
+                messages.clear()
+                aiHistory.clear()
+                newChat()
+            }
+        }
+        snack(ctx().getString(R.string.thread_deleted), SnackKind.Info, SnackAction.UndoDeleteThread, ctx().getString(R.string.undo))
+    }
+
+    /** Titles a new conversation from its first message. Only ever fills the placeholder title. */
+    private fun autoTitle(text: String, att: Attachment?) {
+        val id = activeThreadId
+        if (id.isEmpty()) return
+        val current = threads.firstOrNull { it.id == id } ?: return
+        if (current.title != ctx().getString(R.string.thread_untitled)) return
+        val title = when {
+            text.isNotBlank() -> text.trim().replace(Regex("\\s+"), " ").take(42)
+            att?.isImage == true -> ctx().getString(R.string.preview_image)
+            att != null -> att.name.take(42)
+            else -> return
+        }
+        threads = threads.map { if (it.id == id) it.copy(title = title) else it }
+        ThreadsStore.saveThreads(ctx(), threads)
+    }
+
+    private fun undoDeleteThread() {
+        val (t, msgs) = deletedThread ?: return
+        deletedThread = null
+        ThreadsStore.saveMessages(ctx(), t.id, msgs)
+        threads = (threads + t).sortedByDescending { it.updatedAt }
+        ThreadsStore.saveThreads(ctx(), threads)
+    }
+
+    fun scrollFor(id: String): Int = scrollByThread[id] ?: threads.firstOrNull { it.id == id }?.scroll ?: 0
+
+    fun rememberScroll(id: String, index: Int) {
+        if (id.isEmpty()) return
+        scrollByThread[id] = index
+        threads = threads.map { if (it.id == id) it.copy(scroll = index) else it }
+        ThreadsStore.saveThreads(ctx(), threads)
+    }
+
+    private fun saveScroll() {
+        // The list reports its own position on dispose; this is only a safety net for leaving the screen.
     }
 
     private fun ctx(): Application = getApplication()
@@ -146,7 +341,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun commit() {
         val copy = messages.toList()
-        viewModelScope.launch(Dispatchers.IO) { ChatStore.save(ctx(), copy) }
+        val id = activeThreadId
+        if (id.isNotEmpty()) {
+            val preview = previewOf(copy)
+            val last = copy.lastOrNull()?.timeMillis ?: System.currentTimeMillis()
+            threads = threads.map {
+                if (it.id == id) it.copy(preview = preview, updatedAt = last) else it
+            }.sortedByDescending { it.updatedAt }
+            ThreadsStore.saveThreads(ctx(), threads)
+        }
+        viewModelScope.launch(Dispatchers.IO) { ThreadsStore.saveMessages(ctx(), id, copy) }
     }
 
     private fun add(m: ChatMessage) {
@@ -170,12 +374,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Removes saved voice notes and attachments that no chat message points to any more. */
+    /** Deletes voice notes and attachments that no conversation points at any more. */
     private fun cleanOrphans() {
-        val used = HashSet<String>()
-        messages.forEach { m -> m.voice?.let { used += it.path }; m.attachment?.let { used += it.path } }
+        val ids = threads.map { it.id }
         viewModelScope.launch(Dispatchers.IO) {
+            val used = HashSet<String>()
+            val c = ctx()
+            for (id in ids) {
+                ThreadsStore.loadMessages(c, id).forEach { m ->
+                    m.voice?.let { used += it.path }
+                    m.attachment?.let { used += it.path }
+                }
+            }
             listOf("voice", "attachments").forEach { dir ->
-                File(ctx().filesDir, dir).listFiles()?.forEach { f -> if (f.absolutePath !in used) f.delete() }
+                File(c.filesDir, dir).listFiles()?.forEach { f -> if (f.absolutePath !in used) f.delete() }
             }
         }
     }
@@ -188,7 +400,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         messages.clear()
         aiHistory.clear()
         stopPlayback()
-        ChatStore.save(ctx(), emptyList())
+        ThreadsStore.saveMessages(ctx(), activeThreadId, emptyList())
         snack(ctx().getString(R.string.snack_chat_cleared), SnackKind.Info, SnackAction.UndoClear, ctx().getString(R.string.undo))
     }
 
@@ -217,6 +429,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             SnackAction.OpenInstallSettings -> AppPermissions.intentFor(c, PermTarget.InstallApps)?.let { openSystemScreen(it) }
             SnackAction.OpenPermissions -> openPermissions()
             SnackAction.OpenAllowlist -> openAllowlist()
+            SnackAction.UndoDeleteThread -> undoDeleteThread()
         }
     }
 
@@ -411,7 +624,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (text.isEmpty() && att == null) return
         pendingAttachment = null
         val msg = ChatMessage(ids.incrementAndGet(), text, fromUser = true, attachment = att)
+        val wasEmpty = messages.none { it.fromUser }
         add(msg)
+        if (wasEmpty) autoTitle(text, att)
         when {
             att == null -> respond(text)
             att.isImage && !hasKey -> {
@@ -427,32 +642,62 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun respond(text: String) {
-        withThinking(null) {
-            if (SecureStore.hasKey(ctx())) aiReply(text, emptyList(), text) else localReply(text, aiDown = null) to false
+        withThinking(null) { onText ->
+            if (SecureStore.hasKey(ctx())) aiReply(text, emptyList(), text, onText) else localReply(text, aiDown = null) to false
         }
     }
 
-    /** Shows the thinking bubble, runs [block], then swaps in the reply. [label] is shown next to the dots. */
-    private fun withThinking(label: String?, block: suspend () -> Pair<String, Boolean>) {
+    /**
+     * Shows the thinking bubble, runs [block], then swaps in the reply. Text that streams in replaces the
+     * dots as it arrives, and the bubble shows elapsed seconds if the wait runs long.
+     */
+    private fun withThinking(label: String?, block: suspend (onText: suspend (String) -> Unit) -> Pair<String, Boolean>) {
         val thinkingId = ids.incrementAndGet()
         messages += ChatMessage(thinkingId, label.orEmpty(), fromUser = false, thinking = true)
+        val startedAt = System.currentTimeMillis()
+        val onText: suspend (String) -> Unit = { partial ->
+            withContext(Dispatchers.Main) {
+                val i = messages.indexOfFirst { it.id == thinkingId }
+                if (i >= 0 && partial.isNotBlank()) {
+                    messages[i] = messages[i].copy(text = partial, thinking = false, streaming = true)
+                }
+            }
+        }
         viewModelScope.launch {
+            val ticker = launch {
+                while (isActive) {
+                    delay(1000)
+                    val i = messages.indexOfFirst { it.id == thinkingId }
+                    if (i >= 0 && messages[i].thinking) {
+                        val secs = ((System.currentTimeMillis() - startedAt) / 1000).toInt()
+                        val base = label?.takeIf { it.isNotBlank() } ?: ctx().getString(R.string.thinking)
+                        messages[i] = messages[i].copy(text = ctx().getString(R.string.thinking_elapsed, base, secs))
+                    }
+                }
+            }
             val (reply, fromAi) = try {
-                block()
+                block(onText)
             } catch (e: Exception) {
                 ctx().getString(R.string.generic_error) to false
             }
+            ticker.cancel()
             val i = messages.indexOfFirst { it.id == thinkingId }
             val m = ChatMessage(thinkingId, reply, fromUser = false, ai = fromAi)
             if (i >= 0) messages[i] = m else messages += m
             commit()
+            if (!appInForeground && fromAi && reply.isNotBlank()) Notify.reply(ctx(), reply, thinkingId)
         }
     }
 
     /** Returns the reply text and whether it came from Gemini. */
-    private suspend fun aiReply(text: String, media: List<MediaPart>, historyText: String): Pair<String, Boolean> {
+    private suspend fun aiReply(
+        text: String,
+        media: List<MediaPart>,
+        historyText: String,
+        onText: suspend (String) -> Unit = {}
+    ): Pair<String, Boolean> {
         val key = SecureStore.getKey(ctx()) ?: return localReply(text, aiDown = null) to false
-        val result = GeminiClient.chat(key, SecureStore.getModel(ctx()), aiHistory.takeLast(10).toList(), text, media, Rules.prompt(ctx())) { name, args ->
+        val result = GeminiClient.chat(key, SecureStore.getModel(ctx()), aiHistory.takeLast(10).toList(), text, media, Rules.prompt(ctx()), onText) { name, args ->
             withContext(Dispatchers.Main) { runTool(name, args) }
         }
         usageTick++
@@ -512,7 +757,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun runMedia(msg: ChatMessage, voice: Boolean) {
         val c = ctx()
         val label = c.getString(if (voice) R.string.listening else R.string.looking)
-        withThinking(label) {
+        withThinking(label) { onText ->
             val prepared = withContext(Dispatchers.IO) { prepareMedia(msg, voice) }
             when (prepared) {
                 is String -> prepared to false
@@ -523,7 +768,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         caption.isNotEmpty() -> c.getString(R.string.prompt_image_caption, caption)
                         else -> c.getString(R.string.prompt_image)
                     }
-                    aiReply(prompt, listOf(prepared), if (voice) "[voice note]" else "[image] $caption")
+                    aiReply(prompt, listOf(prepared), if (voice) "[voice note]" else "[image] $caption", onText)
                 }
                 else -> c.getString(R.string.generic_error) to false
             }
@@ -613,7 +858,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     title.isEmpty() -> JSONObject().put("error", "title is missing")
                     start == null -> JSONObject().put("error", "start must be YYYY-MM-DDTHH:MM local time")
                     else -> {
-                        add(ChatMessage(ids.incrementAndGet(), "", fromUser = false, event = EventProposal(title, start, dur)))
+                        val cardId = ids.incrementAndGet()
+                        add(ChatMessage(cardId, "", fromUser = false, event = EventProposal(title, start, dur)))
+                        if (!appInForeground) Notify.needsAnswer(c, c.getString(R.string.notify_answer_event, title), cardId)
                         JSONObject().put("status", "awaiting_user_confirmation_in_chat")
                             .put("note", "A card with Add and Cancel buttons is shown. Nothing is in the calendar yet.")
                     }
@@ -784,12 +1031,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelEvent(id: Long) {
+        Notify.clearAnswer(ctx())
         setEventState(id, EventState.CANCELLED)
         postAgent(ctx().getString(R.string.event_cancelled))
     }
 
     /** Called when the user taps Add and calendar permission is already granted or was just granted. */
     fun addEvent(id: Long) {
+        Notify.clearAnswer(ctx())
         val ev = messages.firstOrNull { it.id == id }?.event ?: return
         if (ev.state != EventState.PENDING) return
         viewModelScope.launch {
@@ -816,6 +1065,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun eventPermissionDenied(id: Long) {
+        Notify.clearAnswer(ctx())
         val ev = messages.firstOrNull { it.id == id }?.event ?: return
         setEventState(id, EventState.FAILED)
         calendarPermissionMissing()
@@ -885,6 +1135,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The app left the screen: never keep the microphone open in the background. */
     fun onAppStopped() {
+        appInForeground = false
         if (recording) {
             cancelRecording()
             snack(ctx().getString(R.string.record_cancelled_background), SnackKind.Info)
