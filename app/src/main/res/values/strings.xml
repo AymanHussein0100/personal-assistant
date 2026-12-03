@@ -155,4 +155,53 @@
     <string name="snack_event_added">Added to your calendar</string>
     <string name="reminder_title">Reminder</string>
     <string name="reminder_late">This reminder was due earlier. Android may have held it back while the phone was asleep.</string>
+    <!-- v0.5: permissions -->
+    <string name="permissions_title">Permissions</string>
+    <string name="permissions_link_help">What this app may use, what it may not, and the screen where you change it.</string>
+    <string name="permissions_help">Android owns these switches, not me. I can only show the real state and open the screen where you change it. I read the state again every time you come back here, so what you see is what Android says right now.</string>
+    <string name="permissions_footer">Accessibility is not listed because this app does not use it. Nothing here lets me read other apps or tap for you.</string>
+
+    <string name="perm_notifications">Notifications</string>
+    <string name="perm_notifications_why">Reminders and the notification test. Without it a reminder is set but nothing appears.</string>
+    <string name="perm_exact">Exact alarms</string>
+    <string name="perm_exact_why">So a reminder fires at the minute you asked for. Without it Android may delay it a few minutes.</string>
+    <string name="perm_calendar">Calendar</string>
+    <string name="perm_calendar_why">Reading your calendars and writing an event into one when you tap Add.</string>
+    <string name="perm_mic">Microphone</string>
+    <string name="perm_mic_why">Recording a voice note. The recording stays on this phone unless you choose to send it.</string>
+    <string name="perm_install">Install unknown apps</string>
+    <string name="perm_install_why">Installing a new version of this app that I download for you. Android requires this for any app outside Play.</string>
+    <string name="perm_camera">Camera</string>
+    <string name="perm_camera_why">Not used. Photos reach me through Android\'s own picker, so this app never opens the camera.</string>
+    <string name="perm_system_settings">Change system settings</string>
+    <string name="perm_system_settings_why">Not used. This app never changes your phone\'s settings.</string>
+
+    <string name="perm_state_granted">Allowed</string>
+    <string name="perm_state_denied">Not allowed</string>
+    <string name="perm_state_not_needed">Not used by this app</string>
+    <string name="perm_state_unavailable">This Android version has no such setting</string>
+    <string name="perm_action_allow">Allow</string>
+    <string name="perm_action_open">Open settings</string>
+    <string name="perm_refused_snack">Android did not allow it. You can turn it on from the app\'s permission page.</string>
+    <string name="perm_no_screen">This Android version has no screen for that setting.</string>
+    <string name="open_permission_screen">Open permissions</string>
+    <string name="check_permissions">Check permissions</string>
+
+    <string name="app_not_visible">I can\'t see an app called &quot;%1$s&quot; on this phone. Either it is not installed, or Android is hiding it from me.</string>
+    <string name="snack_app_not_visible">No app I can see is called &quot;%1$s&quot;</string>
+    <string name="app_no_launcher">%1$s is installed, but it has no screen I am allowed to open. It may only run in the background or from another app.</string>
+    <string name="app_refused">%1$s is installed, but Android would not let me open it (%2$s). You can open it yourself from the home screen.</string>
+    <string name="reason_activity_not_found">no screen answered the request</string>
+    <string name="reason_security">Android blocked it</string>
+    <string name="snack_app_opened">Opened %1$s</string>
+
+    <string name="calendar_permission_missing">I need calendar permission to add that. Tap the button to open this app\'s permissions, allow Calendar, then tap Add again.</string>
+    <string name="snack_calendar_blocked">Calendar permission is off</string>
+    <string name="calendar_none_found">there is no calendar account on this phone</string>
+    <string name="calendar_all_read_only">every calendar on this phone is read-only</string>
+    <string name="calendar_rejected">the calendar refused the event</string>
+
+    <string name="snack_mic_blocked">Microphone permission is off</string>
+    <string name="reminder_notifications_missing">Notifications are off for this app, so the reminder would be set but nothing would appear. Android is asking now; if you say no, you can turn it on later in Permissions.</string>
+    <string name="reminder_exact_missing">Reminder set for %1$s, but exact alarms are off, so Android may fire it a few minutes late. You can allow exact alarms from the button.</string>
 </resources>

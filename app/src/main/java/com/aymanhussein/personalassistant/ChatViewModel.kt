@@ -57,11 +57,11 @@ data class ChatMessage(
     val ai: Boolean = false
 )
 
-enum class Screen { Chat, Settings }
+enum class Screen { Chat, Settings, Permissions }
 
 enum class SnackKind { Success, Error, Info }
 
-enum class SnackAction { OpenSettings, OpenNotificationSettings, OpenExactAlarmSettings, UndoClear }
+enum class SnackAction { OpenSettings, OpenNotificationSettings, OpenExactAlarmSettings, UndoClear, OpenAppDetails, OpenInstallSettings, OpenPermissions }
 
 data class SnackEvent(val message: String, val kind: SnackKind, val action: SnackAction? = null, val actionLabel: String? = null)
 
@@ -213,6 +213,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     openSystemScreen(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + c.packageName)))
                 }
+            SnackAction.OpenAppDetails -> AppPermissions.intentFor(c, PermTarget.Calendar)?.let { openSystemScreen(it) }
+            SnackAction.OpenInstallSettings -> AppPermissions.intentFor(c, PermTarget.InstallApps)?.let { openSystemScreen(it) }
+            SnackAction.OpenPermissions -> openPermissions()
         }
     }
 
@@ -233,6 +236,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeSettings() {
         screen = Screen.Chat
+    }
+
+    fun openPermissions() {
+        screen = Screen.Permissions
+    }
+
+    fun closePermissions() {
+        screen = Screen.Settings
     }
 
     fun saveKey(raw: String): Boolean {
@@ -529,25 +540,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             "set_reminder" -> scheduleReminder(args)
-            "open_app" -> {
-                val q = args.optString("app")
-                val found = DeviceActions.findApps(c, q)
-                when {
-                    found.isEmpty() -> JSONObject().put("error", "no installed app matches \"" + q.take(40) + "\"")
-                    found.size > 1 -> JSONObject().put("error", "several apps match, ask which one")
-                        .put("candidates", org.json.JSONArray(found.take(5).map { it.label }))
-                    else -> {
-                        val intent = DeviceActions.launchIntent(c, found[0].packageName)
-                        if (intent == null) JSONObject().put("error", "that app cannot be opened directly")
-                        else try {
-                            launch(intent)
-                            JSONObject().put("status", "launch_requested").put("app", found[0].label)
-                        } catch (e: Exception) {
-                            JSONObject().put("error", "Android did not let the app open")
-                        }
-                    }
-                }
-            }
+            "open_app" -> openAppTool(args.optString("app"))
             "create_calendar_event" -> {
                 val title = args.optString("title").trim().take(120)
                 val start = DeviceActions.parseStart(args.optString("start"))
@@ -564,6 +557,48 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             else -> JSONObject().put("error", "unknown tool")
         }
+    }
+
+    /** Opens an app and says what happened in the user's own words, never a generic failure. */
+    private fun openAppTool(q: String): JSONObject {
+        val c = ctx()
+        return when (val r = DeviceActions.resolveApp(c, q)) {
+            is DeviceActions.AppOpen.Ambiguous -> JSONObject().put("error", "several apps match, ask which one")
+                .put("candidates", org.json.JSONArray(r.labels))
+            is DeviceActions.AppOpen.NotVisible -> {
+                postAgent(c.getString(R.string.app_not_visible, r.query))
+                snack(c.getString(R.string.snack_app_not_visible, r.query), SnackKind.Error, SnackAction.OpenPermissions, c.getString(R.string.check_permissions))
+                JSONObject().put("status", "already_told_user")
+                    .put("error", "no app visible to this app matches that name")
+                    .put("note", "The chat already shows this to the user. Do not repeat it.")
+            }
+            is DeviceActions.AppOpen.NoLauncher -> {
+                postAgent(c.getString(R.string.app_no_launcher, r.label))
+                JSONObject().put("status", "already_told_user")
+                    .put("error", "the app is installed but has no screen that can be opened")
+                    .put("note", "The chat already shows this to the user. Do not repeat it.")
+            }
+            is DeviceActions.AppOpen.Ready -> try {
+                launch(r.intent)
+                snack(c.getString(R.string.snack_app_opened, r.label), SnackKind.Success)
+                JSONObject().put("status", "launch_requested").put("app", r.label)
+            } catch (e: ActivityNotFoundException) {
+                refusedApp(r.label, c.getString(R.string.reason_activity_not_found))
+            } catch (e: SecurityException) {
+                refusedApp(r.label, c.getString(R.string.reason_security))
+            } catch (e: Exception) {
+                refusedApp(r.label, e.javaClass.simpleName)
+            }
+        }
+    }
+
+    /** The app is there but Android would not start it. Says so plainly instead of failing silently. */
+    private fun refusedApp(label: String, reason: String): JSONObject {
+        val c = ctx()
+        postAgent(c.getString(R.string.app_refused, label, reason))
+        return JSONObject().put("status", "already_told_user")
+            .put("error", "Android refused to open it: $reason")
+            .put("note", "The chat already shows this to the user. Do not repeat it.")
     }
 
     private fun scheduleReminder(args: JSONObject): JSONObject {
@@ -591,9 +626,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         val whenText = SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date(at))
         val notifOk = ReminderReceiver.canPostNotifications(c)
-        if (!notifOk) permissionRequests.trySend(PermissionRequest.Notifications)
+        if (!notifOk) {
+            permissionRequests.trySend(PermissionRequest.Notifications)
+            postAgent(c.getString(R.string.reminder_notifications_missing))
+        }
         when {
-            !scheduled.exact -> snack(c.getString(R.string.snack_reminder_inexact, whenText), SnackKind.Info, SnackAction.OpenExactAlarmSettings, c.getString(R.string.allow))
+            !scheduled.exact -> {
+                postAgent(c.getString(R.string.reminder_exact_missing, whenText))
+                snack(c.getString(R.string.snack_reminder_inexact, whenText), SnackKind.Info, SnackAction.OpenExactAlarmSettings, c.getString(R.string.allow))
+            }
             notifOk -> snack(c.getString(R.string.snack_reminder_set, whenText), SnackKind.Success)
         }
         return JSONObject().put("status", "reminder_scheduled")
@@ -659,7 +700,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 is DeviceActions.InsertResult.Failed -> {
                     setEventState(id, EventState.FAILED)
-                    openCalendarFallback(ev, r.reason)
+                    when (r.kind) {
+                        DeviceActions.InsertResult.FailKind.NO_PERMISSION -> calendarPermissionMissing()
+                        DeviceActions.InsertResult.FailKind.NO_CALENDAR ->
+                            openCalendarFallback(ev, ctx().getString(R.string.calendar_none_found))
+                        DeviceActions.InsertResult.FailKind.READ_ONLY ->
+                            openCalendarFallback(ev, ctx().getString(R.string.calendar_all_read_only))
+                        else -> openCalendarFallback(ev, ctx().getString(R.string.calendar_rejected))
+                    }
                 }
             }
         }
@@ -668,7 +716,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun eventPermissionDenied(id: Long) {
         val ev = messages.firstOrNull { it.id == id }?.event ?: return
         setEventState(id, EventState.FAILED)
-        openCalendarFallback(ev, ctx().getString(R.string.event_no_permission))
+        calendarPermissionMissing()
+    }
+
+    /** Says which permission is missing and offers the screen where it can be turned on. */
+    private fun calendarPermissionMissing() {
+        val c = ctx()
+        postAgent(c.getString(R.string.calendar_permission_missing))
+        snack(c.getString(R.string.snack_calendar_blocked), SnackKind.Error, SnackAction.OpenAppDetails, c.getString(R.string.open_permission_screen))
     }
 
     private fun openCalendarFallback(ev: EventProposal, reason: String) {
@@ -682,7 +737,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- voice notes ----
 
-    fun micDenied() = snack(ctx().getString(R.string.mic_denied), SnackKind.Error)
+    fun micDenied() {
+        val c = ctx()
+        postAgent(c.getString(R.string.mic_denied))
+        snack(c.getString(R.string.snack_mic_blocked), SnackKind.Error, SnackAction.OpenAppDetails, c.getString(R.string.open_permission_screen))
+    }
 
     fun startRecording(): Boolean {
         if (recording) return true

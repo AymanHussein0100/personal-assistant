@@ -61,6 +61,37 @@ object DeviceActions {
     fun launchIntent(context: Context, packageName: String): Intent? =
         context.packageManager.getLaunchIntentForPackage(packageName)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
+    /** What happened when the assistant looked for an app to open. Each case gets its own message. */
+    sealed class AppOpen {
+        data class Ready(val label: String, val intent: Intent) : AppOpen()
+        data class Ambiguous(val labels: List<String>) : AppOpen()
+        /** Nothing on this phone answers to that name, as far as Android lets the app see. */
+        data class NotVisible(val query: String) : AppOpen()
+        /** The app is installed but has no screen the assistant may open. */
+        data class NoLauncher(val label: String) : AppOpen()
+    }
+
+    fun resolveApp(context: Context, query: String): AppOpen {
+        val found = findApps(context, query)
+        if (found.size > 1) return AppOpen.Ambiguous(found.take(5).map { it.label })
+        val single = found.firstOrNull()
+        if (single == null) {
+            val pkg = query.trim()
+            if (pkg.contains('.')) {
+                try {
+                    val info = context.packageManager.getPackageInfo(pkg, 0)
+                    val label = info.applicationInfo?.let { context.packageManager.getApplicationLabel(it).toString() } ?: pkg
+                    return AppOpen.NoLauncher(label)
+                } catch (e: Exception) {
+                    // not installed, or installed but hidden from this app
+                }
+            }
+            return AppOpen.NotVisible(query.trim().take(40))
+        }
+        val intent = launchIntent(context, single.packageName) ?: return AppOpen.NoLauncher(single.label)
+        return AppOpen.Ready(single.label, intent)
+    }
+
     private val startFormats = listOf("yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm")
 
     fun parseStart(raw: String): Long? {
@@ -80,7 +111,11 @@ object DeviceActions {
 
     sealed class InsertResult {
         data class Added(val calendarName: String) : InsertResult()
-        data class Failed(val reason: String) : InsertResult()
+
+        /** [kind] says which cause it was, so the app can name it instead of saying "something failed". */
+        data class Failed(val kind: FailKind, val detail: String = "") : InsertResult()
+
+        enum class FailKind { NO_PERMISSION, NO_CALENDAR, READ_ONLY, REJECTED, OTHER }
     }
 
     /** Writes the event into the phone's calendar. Needs READ_CALENDAR and WRITE_CALENDAR. Blocking. */
@@ -90,6 +125,7 @@ object DeviceActions {
             var calId: Long? = null
             var calName = ""
             var bestScore = -1
+            var calendars = 0
             resolver.query(
                 CalendarContract.Calendars.CONTENT_URI,
                 arrayOf(
@@ -102,6 +138,7 @@ object DeviceActions {
                 null, null, null
             )?.use { c ->
                 while (c.moveToNext()) {
+                    calendars++
                     val access = c.getInt(2)
                     if (access < CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR) continue
                     val score = (if (c.getInt(3) == 1) 2 else 0) + (if (c.getInt(4) == 1) 1 else 0)
@@ -112,7 +149,10 @@ object DeviceActions {
                     }
                 }
             }
-            val id = calId ?: return InsertResult.Failed("no writable calendar found on this phone")
+            val id = calId ?: return InsertResult.Failed(
+                if (calendars == 0) InsertResult.FailKind.NO_CALENDAR else InsertResult.FailKind.READ_ONLY,
+                "calendars=$calendars"
+            )
             val values = ContentValues().apply {
                 put(CalendarContract.Events.CALENDAR_ID, id)
                 put(CalendarContract.Events.TITLE, title)
@@ -122,11 +162,11 @@ object DeviceActions {
             }
             val uri = resolver.insert(CalendarContract.Events.CONTENT_URI, values)
             if (uri != null && ContentUris.parseId(uri) > 0) InsertResult.Added(calName)
-            else InsertResult.Failed("the calendar did not accept the event")
+            else InsertResult.Failed(InsertResult.FailKind.REJECTED, "insert returned no row")
         } catch (e: SecurityException) {
-            InsertResult.Failed("calendar permission is missing")
+            InsertResult.Failed(InsertResult.FailKind.NO_PERMISSION, e.javaClass.simpleName)
         } catch (e: Exception) {
-            InsertResult.Failed(e.javaClass.simpleName)
+            InsertResult.Failed(InsertResult.FailKind.OTHER, e.javaClass.simpleName)
         }
     }
 

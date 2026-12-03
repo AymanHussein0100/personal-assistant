@@ -109,6 +109,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
@@ -221,6 +222,12 @@ private fun ChatScreen(chat: ChatViewModel) {
     }
 
     chat.pendingMedia?.let { MediaConsentDialog(chat) }
+
+    if (chat.screen == Screen.Permissions) {
+        BackHandler { chat.closePermissions() }
+        PermissionsScreen(chat, snackbarHost)
+        return
+    }
 
     if (chat.screen == Screen.Settings) {
         BackHandler { chat.closeSettings() }
@@ -825,6 +832,8 @@ private fun SettingsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState)
                 .padding(Space.x2),
             verticalArrangement = Arrangement.spacedBy(Space.x1 + Space.half)
         ) {
+            PermissionsLink { chat.openPermissions() }
+            Spacer(Modifier.height(Space.x1))
             SectionTitle(stringResource(R.string.settings_key_title))
             Text(stringResource(R.string.settings_key_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
             Text(
@@ -908,6 +917,171 @@ private fun SettingsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState)
             }
             TextButton(onClick = { openUrl(FreeTier.USAGE_URL) }) { Text(stringResource(R.string.usage_open_ai_studio), color = Palette.Accent) }
             TextButton(onClick = { openUrl(FreeTier.RATE_LIMIT_URL) }) { Text(stringResource(R.string.usage_open_limits_doc), color = Palette.Accent) }
+        }
+    }
+}
+
+@Composable
+private fun PermissionsLink(onClick: () -> Unit) {
+    Surface(
+        color = Palette.SurfaceHigh,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)
+    ) {
+        Row(modifier = Modifier.padding(Space.x2), verticalAlignment = Alignment.CenterVertically) {
+            Icon(AppIcons.Lock, contentDescription = null, tint = Palette.Accent, modifier = Modifier.size(24.dp))
+            Column(modifier = Modifier.weight(1f).padding(horizontal = Space.x2)) {
+                Text(stringResource(R.string.permissions_title), color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
+                Text(stringResource(R.string.permissions_link_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            }
+            Icon(AppIcons.ChevronRight, contentDescription = null, tint = Palette.TextSecondary, modifier = Modifier.size(24.dp))
+        }
+    }
+}
+
+private data class PermRow(
+    val target: PermTarget?,
+    val icon: ImageVector,
+    val title: Int,
+    val why: Int,
+    val state: PermState
+)
+
+@Composable
+private fun PermissionsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState) {
+    val context = LocalContext.current
+    // Android owns these switches, so the screen re-reads them while it is open instead of remembering them.
+    var tick by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            tick++
+            delay(900)
+        }
+    }
+    @Suppress("UNUSED_VARIABLE") val refresh = tick
+
+    fun deniedSnack() = chat.snack(
+        context.getString(R.string.perm_refused_snack),
+        SnackKind.Error,
+        SnackAction.OpenAppDetails,
+        context.getString(R.string.open_permission_screen)
+    )
+
+    fun openScreen(target: PermTarget) {
+        val intent = AppPermissions.intentFor(context, target)
+        if (intent == null) {
+            chat.snack(context.getString(R.string.perm_no_screen), SnackKind.Error)
+            return
+        }
+        try {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) {
+            chat.snack(context.getString(R.string.snack_no_settings_screen), SnackKind.Error)
+        }
+    }
+
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        tick++
+        if (!granted) deniedSnack()
+    }
+    val calendarLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        tick++
+        if (!result.values.all { it }) deniedSnack()
+    }
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        tick++
+        if (!granted) deniedSnack()
+    }
+
+    fun act(row: PermRow) {
+        val target = row.target ?: return
+        when {
+            target == PermTarget.Calendar && row.state == PermState.DENIED ->
+                calendarLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+            target == PermTarget.Microphone && row.state == PermState.DENIED ->
+                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            target == PermTarget.Notifications && row.state == PermState.DENIED && android.os.Build.VERSION.SDK_INT >= 33 ->
+                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else -> openScreen(target)
+        }
+    }
+
+    val rows = listOf(
+        PermRow(PermTarget.Notifications, AppIcons.Notifications, R.string.perm_notifications, R.string.perm_notifications_why, AppPermissions.notifications(context)),
+        PermRow(PermTarget.ExactAlarms, AppIcons.Alarm, R.string.perm_exact, R.string.perm_exact_why, AppPermissions.exactAlarms(context)),
+        PermRow(PermTarget.Calendar, AppIcons.CalendarToday, R.string.perm_calendar, R.string.perm_calendar_why, AppPermissions.calendar(context)),
+        PermRow(PermTarget.Microphone, AppIcons.Mic, R.string.perm_mic, R.string.perm_mic_why, AppPermissions.microphone(context)),
+        PermRow(PermTarget.InstallApps, AppIcons.SystemUpdate, R.string.perm_install, R.string.perm_install_why, AppPermissions.installApps(context)),
+        PermRow(null, AppIcons.CameraAlt, R.string.perm_camera, R.string.perm_camera_why, PermState.NOT_NEEDED),
+        PermRow(null, AppIcons.Tune, R.string.perm_system_settings, R.string.perm_system_settings_why, PermState.NOT_NEEDED)
+    )
+
+    Scaffold(
+        containerColor = Palette.Background,
+        snackbarHost = { SnackbarHost(snackbarHost) { AppSnackbar(it) } },
+        topBar = {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(Palette.SurfaceDeep).statusBarsPadding().padding(horizontal = Space.half, vertical = Space.half),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { chat.closePermissions() }) {
+                    Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.back), tint = Palette.Text)
+                }
+                Text(stringResource(R.string.permissions_title), color = Palette.Text, style = MaterialTheme.typography.titleLarge)
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(Space.x2),
+            verticalArrangement = Arrangement.spacedBy(Space.x1)
+        ) {
+            Text(stringResource(R.string.permissions_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(Space.half))
+            rows.forEach { row -> PermissionRow(row, onClick = { act(row) }) }
+            Spacer(Modifier.height(Space.x1))
+            Text(stringResource(R.string.permissions_footer), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun PermissionRow(row: PermRow, onClick: () -> Unit) {
+    val (stateText, stateColor) = when (row.state) {
+        PermState.GRANTED -> stringResource(R.string.perm_state_granted) to Palette.Success
+        PermState.DENIED -> stringResource(R.string.perm_state_denied) to Palette.Danger
+        PermState.NOT_NEEDED -> stringResource(R.string.perm_state_not_needed) to Palette.TextSecondary
+        PermState.UNAVAILABLE -> stringResource(R.string.perm_state_unavailable) to Palette.TextSecondary
+    }
+    Surface(color = Palette.SurfaceHigh, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(Space.x2)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(row.icon, contentDescription = null, tint = Palette.TextSecondary, modifier = Modifier.size(24.dp))
+                Column(modifier = Modifier.weight(1f).padding(horizontal = Space.x2)) {
+                    Text(stringResource(row.title), color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
+                    Text(stringResource(row.why), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = Space.half),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(stateText, color = stateColor, style = MaterialTheme.typography.labelLarge)
+                if (row.target != null) {
+                    TextButton(onClick = onClick) {
+                        Text(
+                            stringResource(if (row.state == PermState.DENIED) R.string.perm_action_allow else R.string.perm_action_open),
+                            color = Palette.Accent,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+            }
         }
     }
 }
