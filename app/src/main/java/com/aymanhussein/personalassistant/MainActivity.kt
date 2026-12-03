@@ -56,6 +56,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
@@ -69,8 +70,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DrawerState
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -94,6 +98,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -128,6 +133,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
@@ -233,7 +239,6 @@ private fun AppSnackbar(data: SnackbarData) {
 private fun ChatScreen(chat: ChatViewModel) {
     val context = LocalContext.current
     val snackbarHost = remember { SnackbarHostState() }
-    var menuOpen by remember { mutableStateOf(false) }
 
     // Show each snackbar one after another; the action does what the event asked for.
     LaunchedEffect(Unit) {
@@ -264,12 +269,6 @@ private fun ChatScreen(chat: ChatViewModel) {
     }
 
     chat.pendingMedia?.let { MediaConsentDialog(chat) }
-
-    if (chat.screen == Screen.Threads) {
-        BackHandler { chat.closeThreads() }
-        ThreadsScreen(chat, snackbarHost)
-        return
-    }
 
     if (chat.screen == Screen.Profile) {
         BackHandler { chat.closeProfile() }
@@ -310,23 +309,114 @@ private fun ChatScreen(chat: ChatViewModel) {
         }
     }
 
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
+    var aboutOpen by remember { mutableStateOf(false) }
+    var managing by remember { mutableStateOf<ChatThread?>(null) }
+    var managingTitle by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf<ChatThread?>(null) }
+    val activeTitle = chat.threads.firstOrNull { it.id == chat.activeThreadId }?.title
+        ?: stringResource(R.string.thread_untitled)
+
+    BackHandler(enabled = drawerState.isOpen) { drawerScope.launch { drawerState.close() } }
+
+    if (aboutOpen) AboutDialog { aboutOpen = false }
+
+    managing?.let { thread ->
+        AlertDialog(
+            onDismissRequest = { managing = null },
+            containerColor = Palette.SurfaceHigh,
+            title = { Text(stringResource(R.string.manage_thread_title), color = Palette.Text) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = managingTitle,
+                        onValueChange = { managingTitle = it },
+                        singleLine = true,
+                        colors = fieldColors()
+                    )
+                    Text(
+                        stringResource(R.string.manage_thread_hint),
+                        color = Palette.TextSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = Space.x1)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    chat.renameThread(thread.id, managingTitle)
+                    managing = null
+                }) { Text(stringResource(R.string.rename_save), color = Palette.Accent) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        managing = null
+                        confirmDelete = thread
+                    }) { Text(stringResource(R.string.delete_thread), color = Palette.Danger) }
+                    TextButton(onClick = { managing = null }) { Text(stringResource(R.string.event_cancel), color = Palette.TextSecondary) }
+                }
+            }
+        )
+    }
+
+    confirmDelete?.let { thread ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            containerColor = Palette.SurfaceHigh,
+            title = { Text(stringResource(R.string.delete_thread_title), color = Palette.Text) },
+            text = { Text(stringResource(R.string.delete_thread_body, thread.title), color = Palette.TextSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = null
+                    chat.deleteThread(thread.id)
+                }) { Text(stringResource(R.string.delete_thread), color = Palette.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = null }) { Text(stringResource(R.string.event_cancel), color = Palette.TextSecondary) }
+            }
+        )
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = true,
+        scrimColor = Color.Black.copy(alpha = 0.55f),
+        drawerContent = {
+            DrawerContent(
+                chat = chat,
+                close = { drawerScope.launch { drawerState.close() } },
+                onAbout = { aboutOpen = true },
+                onManage = { t ->
+                    managingTitle = t.title
+                    managing = t
+                }
+            )
+        }
+    ) {
     Scaffold(
         containerColor = Palette.Background,
         topBar = {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Palette.SurfaceDeep)
+                    .background(Palette.Background)
                     .statusBarsPadding()
-                    .padding(horizontal = Space.x2, vertical = Space.x1),
+                    .padding(horizontal = Space.half, vertical = Space.half),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier.size(40.dp).clip(CircleShape).background(Palette.Accent),
-                    contentAlignment = Alignment.Center
-                ) { Icon(AppIcons.SmartToy, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp)) }
-                Column(modifier = Modifier.weight(1f).padding(start = Space.x2)) {
-                    Text(stringResource(R.string.app_name), color = Palette.Text, style = MaterialTheme.typography.titleMedium)
+                IconButton(onClick = { drawerScope.launch { drawerState.open() } }) {
+                    Icon(AppIcons.Menu, contentDescription = stringResource(R.string.drawer_open), tint = Palette.Text)
+                }
+                Column(modifier = Modifier.weight(1f).padding(start = Space.half)) {
+                    Text(
+                        activeTitle,
+                        color = Palette.TextStrong,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         stringResource(
                             if (chat.hasKey) R.string.header_status_ai else R.string.header_status_no_ai,
@@ -335,17 +425,8 @@ private fun ChatScreen(chat: ChatViewModel) {
                         color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall
                     )
                 }
-                Box {
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(AppIcons.MoreVert, contentDescription = stringResource(R.string.menu), tint = Palette.TextSecondary)
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Palette.SurfaceHigh) {
-                        MenuItem(AppIcons.Settings, stringResource(R.string.menu_settings)) { menuOpen = false; chat.openSettings() }
-                        MenuItem(AppIcons.Download, stringResource(R.string.menu_check_update)) { menuOpen = false; chat.checkForUpdate(manual = true) }
-                        MenuItem(AppIcons.Notifications, stringResource(R.string.schedule_button)) { menuOpen = false; chat.runNotificationTest() }
-                        MenuItem(AppIcons.Description, stringResource(R.string.menu_chats)) { menuOpen = false; chat.openThreads() }
-                        MenuItem(AppIcons.Delete, stringResource(R.string.menu_clear_chat)) { menuOpen = false; chat.clearChat() }
-                    }
+                IconButton(onClick = { chat.newChat() }) {
+                    Icon(AppIcons.Send, contentDescription = stringResource(R.string.new_chat), tint = Palette.TextSecondary)
                 }
             }
         }
@@ -389,15 +470,7 @@ private fun ChatScreen(chat: ChatViewModel) {
             )
         }
     }
-}
-
-@Composable
-private fun MenuItem(icon: ImageVector, label: String, onClick: () -> Unit) {
-    DropdownMenuItem(
-        text = { Text(label, color = Palette.Text, style = MaterialTheme.typography.bodyLarge) },
-        leadingIcon = { Icon(icon, contentDescription = null, tint = Palette.TextSecondary) },
-        onClick = onClick
-    )
+    }
 }
 
 @Composable
@@ -544,8 +617,8 @@ private fun MessageList(chat: ChatViewModel, modifier: Modifier, onAddEvent: (Lo
     LazyColumn(
         state = listState,
         modifier = modifier,
-        contentPadding = PaddingValues(horizontal = Space.x1, vertical = Space.x2),
-        verticalArrangement = Arrangement.spacedBy(Space.x1)
+        contentPadding = PaddingValues(horizontal = Space.x3, vertical = Space.x3),
+        verticalArrangement = Arrangement.spacedBy(Space.x1 + Space.half)
     ) {
         items(chat.messages, key = { it.id }) { msg ->
             val bubble = @Composable {
@@ -867,25 +940,26 @@ private fun InputBar(chat: ChatViewModel, onPickFile: () -> Unit, onMic: () -> U
             input = ""
         }
     }
-    Row(
+    val sendMode = chat.recording || canSend
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Palette.SurfaceDeep)
+            .background(Palette.Background)
             .navigationBarsPadding()
-            .padding(horizontal = Space.x1, vertical = Space.x1),
-        verticalAlignment = Alignment.Bottom
+            .padding(horizontal = Space.x2, vertical = Space.x1)
     ) {
-        if (chat.recording) {
-            RecordingPill(chat, Modifier.weight(1f))
-        } else {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(Palette.Surface)
-                    .border(1.dp, Palette.Hairline, RoundedCornerShape(28.dp)),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(26.dp))
+                .background(Palette.SurfaceHigh)
+                .border(1.dp, Palette.Hairline, RoundedCornerShape(26.dp))
+                .padding(Space.half),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            if (chat.recording) {
+                RecordingPill(chat, Modifier.weight(1f))
+            } else {
                 IconButton(onClick = onPickFile) {
                     Icon(AppIcons.AttachFile, contentDescription = stringResource(R.string.attach), tint = Palette.TextSecondary)
                 }
@@ -908,21 +982,20 @@ private fun InputBar(chat: ChatViewModel, onPickFile: () -> Unit, onMic: () -> U
                         unfocusedIndicatorColor = Color.Transparent
                     )
                 )
+                Spacer(modifier = Modifier.size(Space.half))
             }
-        }
-        Spacer(modifier = Modifier.size(Space.x1))
-        val sendMode = chat.recording || canSend
-        SendMicButton(
-            send = sendMode,
-            description = stringResource(if (sendMode) R.string.send else R.string.record),
-            onClick = {
-                when {
-                    chat.recording -> chat.stopRecordingAndSend()
-                    canSend -> submit()
-                    else -> onMic()
+            SendMicButton(
+                send = sendMode,
+                description = stringResource(if (sendMode) R.string.send else R.string.record),
+                onClick = {
+                    when {
+                        chat.recording -> chat.stopRecordingAndSend()
+                        canSend -> submit()
+                        else -> onMic()
+                    }
                 }
-            }
-        )
+            )
+        }
     }
 }
 
@@ -954,6 +1027,7 @@ private fun SettingsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState)
     val context = LocalContext.current
     var keyInput by rememberSaveable { mutableStateOf("") }
     var modelInput by rememberSaveable { mutableStateOf(chat.model) }
+    var confirmClearChat by remember { mutableStateOf(false) }
     @Suppress("UNUSED_VARIABLE") val tick = chat.usageTick // read so the panel redraws after each AI call
     val usage = UsageStore.snapshot()
     val limits = FreeTier.forModel(chat.model)
@@ -964,6 +1038,23 @@ private fun SettingsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState)
         } catch (e: Exception) {
             chat.snack(context.getString(R.string.no_browser), SnackKind.Error)
         }
+    }
+
+    if (confirmClearChat) {
+        AlertDialog(
+            onDismissRequest = { confirmClearChat = false },
+            containerColor = Palette.SurfaceHigh,
+            title = { Text(stringResource(R.string.clear_chat_title), color = Palette.Text) },
+            text = { Text(stringResource(R.string.clear_chat_body), color = Palette.TextSecondary) },
+            confirmButton = {
+                TextButton(onClick = { confirmClearChat = false; chat.clearChat() }) {
+                    Text(stringResource(R.string.menu_clear_chat), color = Palette.Danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearChat = false }) { Text(stringResource(R.string.event_cancel), color = Palette.TextSecondary) }
+            }
+        )
     }
 
     Scaffold(
@@ -993,6 +1084,11 @@ private fun SettingsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState)
         ) {
             PermissionsLink(AppIcons.Lock, R.string.permissions_title, R.string.permissions_link_help) { chat.openPermissions() }
             PermissionsLink(AppIcons.Description, R.string.profile_title, R.string.profile_link_help) { chat.openProfile() }
+            Spacer(Modifier.height(Space.x1))
+            SectionTitle(stringResource(R.string.settings_app_title))
+            SettingsAction(AppIcons.SystemUpdate, R.string.menu_check_update) { chat.checkForUpdate(manual = true) }
+            SettingsAction(AppIcons.Notifications, R.string.settings_test_notification) { chat.runNotificationTest() }
+            SettingsAction(AppIcons.Delete, R.string.menu_clear_chat, danger = true) { confirmClearChat = true }
             Spacer(Modifier.height(Space.x1))
             SectionTitle(stringResource(R.string.settings_key_title))
             Text(stringResource(R.string.settings_key_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -1093,130 +1189,6 @@ private fun threadTime(ms: Long): String {
         sameDay -> java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date(ms))
         yesterday -> "Yesterday"
         else -> java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(Date(ms))
-    }
-}
-
-@Composable
-private fun ThreadsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState) {
-    var renaming by remember { mutableStateOf<ChatThread?>(null) }
-    var renameText by remember { mutableStateOf("") }
-    var deleting by remember { mutableStateOf<ChatThread?>(null) }
-
-    renaming?.let { thread ->
-        AlertDialog(
-            onDismissRequest = { renaming = null },
-            containerColor = Palette.SurfaceHigh,
-            title = { Text(stringResource(R.string.rename_title), color = Palette.Text) },
-            text = {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    singleLine = true,
-                    colors = fieldColors()
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    chat.renameThread(thread.id, renameText)
-                    renaming = null
-                }) { Text(stringResource(R.string.rename_save), color = Palette.Accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { renaming = null }) { Text(stringResource(R.string.event_cancel), color = Palette.TextSecondary) }
-            }
-        )
-    }
-
-    deleting?.let { thread ->
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            containerColor = Palette.SurfaceHigh,
-            title = { Text(stringResource(R.string.delete_thread_title), color = Palette.Text) },
-            text = { Text(stringResource(R.string.delete_thread_body, thread.title), color = Palette.TextSecondary) },
-            confirmButton = {
-                TextButton(onClick = {
-                    deleting = null
-                    chat.deleteThread(thread.id)
-                }) { Text(stringResource(R.string.delete_thread), color = Palette.Danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.event_cancel), color = Palette.TextSecondary) }
-            }
-        )
-    }
-
-    Scaffold(
-        containerColor = Palette.Background,
-        snackbarHost = { SnackbarHost(snackbarHost) { AppSnackbar(it) } },
-        topBar = {
-            Row(
-                modifier = Modifier.fillMaxWidth().background(Palette.SurfaceDeep).statusBarsPadding().padding(horizontal = Space.half, vertical = Space.half),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = { chat.closeThreads() }) {
-                    Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.back), tint = Palette.Text)
-                }
-                Text(
-                    stringResource(R.string.threads_title),
-                    color = Palette.Text,
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(onClick = { chat.newChat() }) {
-                    Text(stringResource(R.string.new_chat), color = Palette.Accent, style = MaterialTheme.typography.labelLarge)
-                }
-            }
-        }
-    ) { padding ->
-        if (chat.threads.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.threads_empty), color = Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium)
-            }
-            return@Scaffold
-        }
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
-            contentPadding = PaddingValues(Space.x1)
-        ) {
-            items(chat.threads, key = { it.id }) { t ->
-                val active = t.id == chat.activeThreadId
-                Surface(
-                    color = if (active) Palette.SurfaceHigh else Color.Transparent,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = Space.half)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { chat.switchTo(t.id) }
-                ) {
-                    Row(modifier = Modifier.padding(start = Space.x2, top = Space.x1, bottom = Space.x1, end = Space.half), verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                t.title.ifBlank { stringResource(R.string.thread_untitled) },
-                                color = if (active) Palette.TextStrong else Palette.Text,
-                                style = MaterialTheme.typography.bodyLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                t.preview.ifBlank { stringResource(R.string.thread_no_messages) },
-                                color = Palette.TextSecondary,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Text(threadTime(t.updatedAt), color = Palette.TextSecondary, style = MaterialTheme.typography.labelSmall)
-                        IconButton(onClick = { renaming = t; renameText = t.title }) {
-                            Icon(AppIcons.Description, contentDescription = stringResource(R.string.rename), tint = Palette.TextSecondary, modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = { deleting = t }) {
-                            Icon(AppIcons.Delete, contentDescription = stringResource(R.string.delete_thread), tint = Palette.TextSecondary, modifier = Modifier.size(20.dp))
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1692,3 +1664,212 @@ private fun fieldColors() = androidx.compose.material3.OutlinedTextFieldDefaults
     unfocusedLabelColor = Palette.TextSecondary,
     cursorColor = Palette.Accent
 )
+
+/** A row in the drawer that opens a screen. */
+@Composable
+private fun DrawerItem(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = Space.x2, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = Palette.TextSecondary, modifier = Modifier.size(22.dp))
+        Text(
+            label,
+            color = Palette.Text,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.padding(start = Space.x2)
+        )
+    }
+}
+
+/** A row in Settings that runs an action straight away. */
+@Composable
+private fun SettingsAction(icon: ImageVector, label: Int, danger: Boolean = false, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = Space.x1, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (danger) Palette.Danger else Palette.TextSecondary,
+            modifier = Modifier.size(22.dp)
+        )
+        Text(
+            stringResource(label),
+            color = if (danger) Palette.Danger else Palette.Text,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f).padding(start = Space.x2)
+        )
+        Icon(AppIcons.ChevronRight, contentDescription = null, tint = Palette.TextSecondary, modifier = Modifier.size(18.dp))
+    }
+}
+
+/** The side panel: new chat, conversations, then profile, settings and about. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DrawerContent(
+    chat: ChatViewModel,
+    close: () -> Unit,
+    onAbout: () -> Unit,
+    onManage: (ChatThread) -> Unit
+) {
+    ModalDrawerSheet(
+        drawerContainerColor = Palette.SurfaceDeep,
+        drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+        modifier = Modifier.widthIn(max = 320.dp).fillMaxHeight()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = Space.x1)
+        ) {
+            Row(
+                modifier = Modifier.padding(start = Space.x2, top = Space.x2, bottom = Space.x2),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.size(36.dp).clip(CircleShape).background(Palette.Accent),
+                    contentAlignment = Alignment.Center
+                ) { Icon(AppIcons.SmartToy, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp)) }
+                Column(modifier = Modifier.padding(start = Space.x2)) {
+                    Text(stringResource(R.string.app_name), color = Palette.TextStrong, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        stringResource(
+                            if (chat.hasKey) R.string.header_status_ai else R.string.header_status_no_ai,
+                            Updater.installedVersion(LocalContext.current)
+                        ),
+                        color = Palette.TextSecondary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Palette.Accent)
+                    .clickable { chat.newChat(); close() }
+                    .padding(horizontal = Space.x2, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(AppIcons.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                Text(
+                    stringResource(R.string.new_chat),
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(start = Space.x2)
+                )
+            }
+
+            Text(
+                stringResource(R.string.drawer_chats),
+                color = Palette.TextSecondary,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(start = Space.x2, top = Space.x2, bottom = Space.half)
+            )
+
+            LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = Space.half)) {
+                items(chat.threads, key = { it.id }) { t ->
+                    val active = t.id == chat.activeThreadId
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (active) Palette.SurfaceHigh else Color.Transparent)
+                            .combinedClickable(
+                                onClick = { chat.switchTo(t.id); close() },
+                                onLongClick = { onManage(t) }
+                            )
+                            .padding(horizontal = Space.x2, vertical = Space.x1)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                t.title.ifBlank { stringResource(R.string.thread_untitled) },
+                                color = if (active) Palette.TextStrong else Palette.Text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(threadTime(t.updatedAt), color = Palette.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                        }
+                        Text(
+                            t.preview.ifBlank { stringResource(R.string.thread_no_messages) },
+                            color = Palette.TextSecondary,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Text(
+                stringResource(R.string.drawer_hint),
+                color = Palette.TextSecondary,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(horizontal = Space.x2, vertical = Space.half)
+            )
+
+            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Palette.Hairline).padding(vertical = Space.half))
+
+            DrawerItem(AppIcons.Description, stringResource(R.string.profile_title)) { chat.openProfile(); close() }
+            DrawerItem(AppIcons.Settings, stringResource(R.string.menu_settings)) { chat.openSettings(); close() }
+            DrawerItem(AppIcons.Info, stringResource(R.string.menu_about)) { onAbout(); close() }
+            Spacer(Modifier.height(Space.x1))
+        }
+    }
+}
+
+/** What this app is and where it comes from. */
+@Composable
+private fun AboutDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.SurfaceHigh,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text(stringResource(R.string.app_name), color = Palette.TextStrong, style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column {
+                Text(
+                    stringResource(R.string.about_version, Updater.installedVersion(context)),
+                    color = Palette.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.height(Space.x1))
+                Text(stringResource(R.string.about_body), color = Palette.Text, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(Space.x1))
+                Text(stringResource(R.string.about_data), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.about_close), color = Palette.Accent) }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                try {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/AymanHussein0100/personal-assistant"))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (e: Exception) {
+                    // no browser: the dialog still says what this is
+                }
+            }) { Text(stringResource(R.string.about_repo), color = Palette.TextSecondary) }
+        }
+    )
+}
