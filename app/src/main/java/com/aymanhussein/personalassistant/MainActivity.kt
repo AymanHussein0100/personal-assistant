@@ -221,7 +221,20 @@ private fun ChatScreen(chat: ChatViewModel) {
         }
     }
 
+    LaunchedEffect(Unit) {
+        while (true) {
+            chat.refreshScreenReading()
+            delay(1500)
+        }
+    }
+
     chat.pendingMedia?.let { MediaConsentDialog(chat) }
+
+    if (chat.screen == Screen.Allowlist) {
+        BackHandler { chat.closeAllowlist() }
+        AllowlistScreen(chat, snackbarHost)
+        return
+    }
 
     if (chat.screen == Screen.Permissions) {
         BackHandler { chat.closePermissions() }
@@ -296,6 +309,7 @@ private fun ChatScreen(chat: ChatViewModel) {
                 .imePadding()
         ) {
             UpdateBanner(chat)
+            ScreenReadingBar(chat)
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (chat.messages.isEmpty()) {
                     EmptyState(chat)
@@ -832,7 +846,7 @@ private fun SettingsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState)
                 .padding(Space.x2),
             verticalArrangement = Arrangement.spacedBy(Space.x1 + Space.half)
         ) {
-            PermissionsLink { chat.openPermissions() }
+            PermissionsLink(AppIcons.Lock, R.string.permissions_title, R.string.permissions_link_help) { chat.openPermissions() }
             Spacer(Modifier.height(Space.x1))
             SectionTitle(stringResource(R.string.settings_key_title))
             Text(stringResource(R.string.settings_key_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -922,17 +936,127 @@ private fun SettingsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState)
 }
 
 @Composable
-private fun PermissionsLink(onClick: () -> Unit) {
+private fun ScreenReadingBar(chat: ChatViewModel) {
+    if (!chat.screenReadingOn) return
+    Row(
+        modifier = Modifier.fillMaxWidth().background(Palette.SurfaceHigh).padding(horizontal = Space.x2, vertical = Space.half),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(AppIcons.Lock, contentDescription = null, tint = Palette.Accent, modifier = Modifier.size(20.dp))
+        Column(modifier = Modifier.weight(1f).padding(horizontal = Space.x1)) {
+            Text(stringResource(R.string.screen_indicator_title), color = Palette.Text, style = MaterialTheme.typography.labelLarge)
+            Text(stringResource(R.string.screen_indicator_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+        TextButton(onClick = { chat.stopScreenReading() }) {
+            Text(stringResource(R.string.screen_stop), color = Palette.Danger, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun AllowlistScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState) {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            tick++
+            delay(1200)
+        }
+    }
+    @Suppress("UNUSED_VARIABLE") val refresh = tick
+    @Suppress("UNUSED_VARIABLE") val changes = chat.allowlistTick
+    val allowed = chat.allowedPackages()
+    val apps = remember { DeviceActions.launchableApps(context).sortedBy { it.label.lowercase() } }
+    val readingOn = AppPermissions.accessibility(context) == PermState.GRANTED
+
+    fun openAccessibilitySettings() {
+        val intent = AppPermissions.intentFor(context, PermTarget.Accessibility)
+        if (intent == null) {
+            chat.snack(context.getString(R.string.perm_no_screen), SnackKind.Error)
+            return
+        }
+        try {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) {
+            chat.snack(context.getString(R.string.snack_no_settings_screen), SnackKind.Error)
+        }
+    }
+
+    Scaffold(
+        containerColor = Palette.Background,
+        snackbarHost = { SnackbarHost(snackbarHost) { AppSnackbar(it) } },
+        topBar = {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(Palette.SurfaceDeep).statusBarsPadding().padding(horizontal = Space.half, vertical = Space.half),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { chat.closeAllowlist() }) {
+                    Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.back), tint = Palette.Text)
+                }
+                Text(stringResource(R.string.screen_reading_title), color = Palette.Text, style = MaterialTheme.typography.titleLarge)
+            }
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
+            contentPadding = PaddingValues(Space.x2),
+            verticalArrangement = Arrangement.spacedBy(Space.half)
+        ) {
+            item {
+                Text(stringResource(R.string.screen_reading_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            }
+            if (!readingOn) {
+                item {
+                    Surface(color = Palette.SurfaceHigh, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(Space.x2)) {
+                            Text(stringResource(R.string.screen_reading_off), color = Palette.Danger, style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.screen_reading_off_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { openAccessibilitySettings() }) {
+                                Text(stringResource(R.string.screen_reading_open_settings), color = Palette.Accent, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                Text(
+                    if (allowed.isEmpty()) stringResource(R.string.screen_reading_none_allowed)
+                    else stringResource(R.string.screen_reading_allowed_count, allowed.size),
+                    color = Palette.Text, style = MaterialTheme.typography.labelLarge
+                )
+            }
+            items(apps) { app ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = Space.half),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = Space.x2)) {
+                        Text(app.label, color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
+                        Text(app.packageName, color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(
+                        checked = app.packageName in allowed,
+                        onCheckedChange = { chat.setAppAllowed(app.packageName, it) },
+                        colors = SwitchDefaults.colors(checkedTrackColor = Palette.Accent)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionsLink(icon: ImageVector, title: Int, help: Int, onClick: () -> Unit) {
     Surface(
         color = Palette.SurfaceHigh,
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)
     ) {
         Row(modifier = Modifier.padding(Space.x2), verticalAlignment = Alignment.CenterVertically) {
-            Icon(AppIcons.Lock, contentDescription = null, tint = Palette.Accent, modifier = Modifier.size(24.dp))
+            Icon(icon, contentDescription = null, tint = Palette.Accent, modifier = Modifier.size(24.dp))
             Column(modifier = Modifier.weight(1f).padding(horizontal = Space.x2)) {
-                Text(stringResource(R.string.permissions_title), color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
-                Text(stringResource(R.string.permissions_link_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                Text(stringResource(title), color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
+                Text(stringResource(help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
             }
             Icon(AppIcons.ChevronRight, contentDescription = null, tint = Palette.TextSecondary, modifier = Modifier.size(24.dp))
         }
@@ -1012,6 +1136,7 @@ private fun PermissionsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostSta
         PermRow(PermTarget.Calendar, AppIcons.CalendarToday, R.string.perm_calendar, R.string.perm_calendar_why, AppPermissions.calendar(context)),
         PermRow(PermTarget.Microphone, AppIcons.Mic, R.string.perm_mic, R.string.perm_mic_why, AppPermissions.microphone(context)),
         PermRow(PermTarget.InstallApps, AppIcons.SystemUpdate, R.string.perm_install, R.string.perm_install_why, AppPermissions.installApps(context)),
+        PermRow(PermTarget.Accessibility, AppIcons.Lock, R.string.perm_accessibility, R.string.perm_accessibility_why, AppPermissions.accessibility(context)),
         PermRow(null, AppIcons.CameraAlt, R.string.perm_camera, R.string.perm_camera_why, PermState.NOT_NEEDED),
         PermRow(null, AppIcons.Tune, R.string.perm_system_settings, R.string.perm_system_settings_why, PermState.NOT_NEEDED)
     )
@@ -1043,6 +1168,8 @@ private fun PermissionsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostSta
             Text(stringResource(R.string.permissions_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(Space.half))
             rows.forEach { row -> PermissionRow(row, onClick = { act(row) }) }
+            Spacer(Modifier.height(Space.x1))
+            PermissionsLink(AppIcons.Lock, R.string.screen_reading_title, R.string.screen_reading_link_help) { chat.openAllowlist() }
             Spacer(Modifier.height(Space.x1))
             Text(stringResource(R.string.permissions_footer), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
         }

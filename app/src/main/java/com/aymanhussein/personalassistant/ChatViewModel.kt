@@ -57,11 +57,11 @@ data class ChatMessage(
     val ai: Boolean = false
 )
 
-enum class Screen { Chat, Settings, Permissions }
+enum class Screen { Chat, Settings, Permissions, Allowlist }
 
 enum class SnackKind { Success, Error, Info }
 
-enum class SnackAction { OpenSettings, OpenNotificationSettings, OpenExactAlarmSettings, UndoClear, OpenAppDetails, OpenInstallSettings, OpenPermissions }
+enum class SnackAction { OpenSettings, OpenNotificationSettings, OpenExactAlarmSettings, UndoClear, OpenAppDetails, OpenInstallSettings, OpenPermissions, OpenAllowlist }
 
 data class SnackEvent(val message: String, val kind: SnackKind, val action: SnackAction? = null, val actionLabel: String? = null)
 
@@ -216,6 +216,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             SnackAction.OpenAppDetails -> AppPermissions.intentFor(c, PermTarget.Calendar)?.let { openSystemScreen(it) }
             SnackAction.OpenInstallSettings -> AppPermissions.intentFor(c, PermTarget.InstallApps)?.let { openSystemScreen(it) }
             SnackAction.OpenPermissions -> openPermissions()
+            SnackAction.OpenAllowlist -> openAllowlist()
         }
     }
 
@@ -244,6 +245,42 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closePermissions() {
         screen = Screen.Settings
+    }
+
+    fun openAllowlist() {
+        screen = Screen.Allowlist
+    }
+
+    fun closeAllowlist() {
+        screen = Screen.Settings
+    }
+
+    // ---- screen reading (read only) ----
+
+    /** True while the accessibility service is running. Refreshed by the chat screen. */
+    var screenReadingOn by mutableStateOf(ScreenReading.isOn())
+        private set
+
+    /** Bumped when the allowlist changes so the list redraws. */
+    var allowlistTick by mutableStateOf(0)
+        private set
+
+    fun refreshScreenReading() {
+        val on = ScreenReading.isOn()
+        if (on != screenReadingOn) screenReadingOn = on
+    }
+
+    fun stopScreenReading() {
+        ScreenReading.service?.disableNow()
+        screenReadingOn = false
+        snack(ctx().getString(R.string.snack_screen_stopped), SnackKind.Info)
+    }
+
+    fun allowedPackages(): Set<String> = ScreenAllowlist.allowed(ctx())
+
+    fun setAppAllowed(packageName: String, allowed: Boolean) {
+        ScreenAllowlist.setAllowed(ctx(), packageName, allowed)
+        allowlistTick++
     }
 
     fun saveKey(raw: String): Boolean {
@@ -541,6 +578,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             "set_reminder" -> scheduleReminder(args)
             "open_app" -> openAppTool(args.optString("app"))
+            "read_screen" -> readScreenTool()
             "create_calendar_event" -> {
                 val title = args.optString("title").trim().take(120)
                 val start = DeviceActions.parseStart(args.optString("start"))
@@ -557,6 +595,44 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             else -> JSONObject().put("error", "unknown tool")
         }
+    }
+
+    /**
+     * Reads the screen of an allowed app. Read only: this never presses, types or scrolls, and it says so
+     * plainly when screen reading is off or the app in front is not allowed.
+     */
+    private fun readScreenTool(): JSONObject {
+        val c = ctx()
+        val svc = ScreenReading.service
+        if (svc == null) {
+            postAgent(c.getString(R.string.screen_off_message))
+            snack(c.getString(R.string.snack_screen_off), SnackKind.Error, SnackAction.OpenPermissions, c.getString(R.string.check_permissions))
+            return JSONObject().put("status", "already_told_user")
+                .put("error", "screen reading is off")
+                .put("note", "The chat already tells the user to turn screen reading on. Do not repeat it, and do not claim you read anything.")
+        }
+        val snap = svc.snapshot()
+        if (snap == null || snap.packageName.isEmpty()) {
+            postAgent(c.getString(R.string.screen_none_message))
+            snack(c.getString(R.string.snack_screen_none), SnackKind.Error)
+            return JSONObject().put("status", "already_told_user")
+                .put("error", "there was no screen to read")
+                .put("note", "The chat already says there was no screen to read. Do not claim you read anything.")
+        }
+        if (!ScreenAllowlist.isAllowed(c, snap.packageName)) {
+            postAgent(c.getString(R.string.screen_not_allowed, snap.appLabel))
+            snack(c.getString(R.string.snack_screen_not_allowed, snap.appLabel), SnackKind.Error, SnackAction.OpenAllowlist, c.getString(R.string.choose_apps))
+            return JSONObject().put("status", "already_told_user")
+                .put("error", "that app is not on the allowed list")
+                .put("app", snap.appLabel)
+                .put("note", "The chat already asks the user to allow that app. Do not claim you read anything.")
+        }
+        return JSONObject().put("status", "ok")
+            .put("app", snap.appLabel)
+            .put("package", snap.packageName)
+            .put("truncated", snap.truncated)
+            .put("read_only_note", "You can only read this. You cannot tap, type or scroll.")
+            .put("screen", snap.asModelText())
     }
 
     /** Opens an app and says what happened in the user's own words, never a generic failure. */

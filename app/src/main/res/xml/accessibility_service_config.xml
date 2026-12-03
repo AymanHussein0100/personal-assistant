@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Read-only screen reading. Window content and window state events only, no gesture or key filtering,
+    no flagRequestTouchExplorationMode, and the service never performs an action on a node.
+    packageNames is deliberately left unset: the allowlist is chosen by the user in the app and checked in code.
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeWindowsChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/a11y_service_description"
+    android:notificationTimeout="300"
+    android:settingsActivity="com.aymanhussein.personalassistant.MainActivity" />

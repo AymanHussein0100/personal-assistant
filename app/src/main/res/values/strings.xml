@@ -159,7 +159,7 @@
     <string name="permissions_title">Permissions</string>
     <string name="permissions_link_help">What this app may use, what it may not, and the screen where you change it.</string>
     <string name="permissions_help">Android owns these switches, not me. I can only show the real state and open the screen where you change it. I read the state again every time you come back here, so what you see is what Android says right now.</string>
-    <string name="permissions_footer">Accessibility is not listed because this app does not use it. Nothing here lets me read other apps or tap for you.</string>
+    <string name="permissions_footer">Screen reading is the only one that can see inside other apps. It is read only, it works only for apps you pick, and you can stop it from the chat at any time.</string>
 
     <string name="perm_notifications">Notifications</string>
     <string name="perm_notifications_why">Reminders and the notification test. Without it a reminder is set but nothing appears.</string>
@@ -204,4 +204,35 @@
     <string name="snack_mic_blocked">Microphone permission is off</string>
     <string name="reminder_notifications_missing">Notifications are off for this app, so the reminder would be set but nothing would appear. Android is asking now; if you say no, you can turn it on later in Permissions.</string>
     <string name="reminder_exact_missing">Reminder set for %1$s, but exact alarms are off, so Android may fire it a few minutes late. You can allow exact alarms from the button.</string>
+    <!-- v0.6: read-only screen reading -->
+    <string name="a11y_service_label">Personal Assistant screen reading</string>
+    <string name="a11y_service_description">Reads the text and the pressable elements on the apps you choose, so the assistant can answer questions about what is on your screen. It is read only: it cannot tap, type, scroll or change anything.</string>
+    <string name="perm_accessibility">Screen reading (accessibility)</string>
+    <string name="perm_accessibility_why">Lets the assistant read the screen of the apps you allow. Read only, no taps. Android shows its own warning for this kind of access.</string>
+
+    <string name="screen_reading_title">Screen reading apps</string>
+    <string name="screen_reading_link_help">Choose which apps the assistant may read, and see whether screen reading is on.</string>
+    <string name="screen_reading_help">Nothing is readable until you turn an app on here. The assistant can only read the screen of an app in this list, and only while screen reading is on. It cannot tap, type, scroll or change anything in any app.</string>
+    <string name="screen_reading_off">Screen reading is off.</string>
+    <string name="screen_reading_off_help">Turn it on in Android settings. Android will show its own warning and ask you to allow this app to read the screen.</string>
+    <string name="screen_reading_open_settings">Open accessibility settings</string>
+    <string name="screen_reading_none_allowed">No app is allowed yet, so nothing is readable.</string>
+    <string name="screen_reading_allowed_count">%1$d apps allowed</string>
+
+    <string name="screen_channel">Screen reading</string>
+    <string name="screen_channel_description">Shown while the assistant can read the screen of the apps you allowed.</string>
+    <string name="screen_notification_title">Screen reading is on</string>
+    <string name="screen_notification_text">Personal Assistant can read the apps you allowed. Read only, no taps.</string>
+    <string name="screen_stop">Stop</string>
+    <string name="screen_indicator_title">Screen reading is on</string>
+    <string name="screen_indicator_help">Read only. Only the apps you allowed.</string>
+    <string name="snack_screen_stopped">Screen reading stopped</string>
+
+    <string name="screen_off_message">Screen reading is off, so I cannot see your screen. You can turn it on in Settings, Permissions, Screen reading.</string>
+    <string name="snack_screen_off">Screen reading is off</string>
+    <string name="screen_none_message">I could not see a screen to read just now. Open the app you want me to read and ask again.</string>
+    <string name="snack_screen_none">No screen to read</string>
+    <string name="screen_not_allowed">I am not allowed to read %1$s. You can turn it on in Settings, Screen reading apps.</string>
+    <string name="snack_screen_not_allowed">%1$s is not on the allowed list</string>
+    <string name="choose_apps">Choose apps</string>
 </resources>

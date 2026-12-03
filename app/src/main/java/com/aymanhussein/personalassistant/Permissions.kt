@@ -14,7 +14,7 @@ import android.provider.Settings
 enum class PermState { GRANTED, DENIED, NOT_NEEDED, UNAVAILABLE }
 
 /** A system screen the app can open for a permission. */
-enum class PermTarget { Notifications, ExactAlarms, Calendar, Microphone, InstallApps, AppDetails }
+enum class PermTarget { Notifications, ExactAlarms, Calendar, Microphone, InstallApps, Accessibility, AppDetails }
 
 /**
  * Reads the real permission state from Android. Nothing here caches a value: the screens call it
@@ -50,6 +50,10 @@ object AppPermissions {
     fun microphone(context: Context): PermState =
         if (granted(context, Manifest.permission.RECORD_AUDIO)) PermState.GRANTED else PermState.DENIED
 
+    /** Screen reading: on only when the user switched the service on in Android's accessibility settings. */
+    fun accessibility(context: Context): PermState =
+        if (ScreenReading.isEnabled(context)) PermState.GRANTED else PermState.DENIED
+
     fun installApps(context: Context): PermState = try {
         if (context.packageManager.canRequestPackageInstalls()) PermState.GRANTED else PermState.DENIED
     } catch (e: Exception) {
@@ -74,6 +78,7 @@ object AppPermissions {
                     Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg)
                 } else null
             PermTarget.InstallApps -> Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkg)
+            PermTarget.Accessibility -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             PermTarget.Calendar, PermTarget.Microphone, PermTarget.AppDetails ->
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
         }

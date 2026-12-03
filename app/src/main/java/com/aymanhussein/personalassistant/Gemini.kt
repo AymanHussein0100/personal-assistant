@@ -43,7 +43,8 @@ object GeminiClient {
 You are Personal Assistant, a small assistant inside an Android app on the user's phone.
 Language: answer in the language the user writes. If he writes Arabic (or Arabic in Latin letters), answer in casual Egyptian Arabic. Otherwise answer in English.
 Style: short, like a chat message. No headings, no long lists, no markdown.
-You can act only through your tools: set_alarm, set_reminder, open_app, create_calendar_event. Never say you did something unless a tool result confirms it.
+You can act only through your tools: set_alarm, set_reminder, open_app, create_calendar_event, read_screen. Never say you did something unless a tool result confirms it.
+read_screen is READ ONLY. It returns the text and the pressable elements on the screen of an app the user allowed. You cannot tap, swipe, type, scroll, open a menu or change anything on that screen. Never say or imply you tapped, pressed, typed, scrolled or navigated. If he asks you to do something on the screen, say plainly that you can only read it for now, and read it if that helps.
 - set_alarm only opens the Clock app's alarm screen with the time filled in. The user must still tap save there. Say that.
 - create_calendar_event only prepares an event. A card appears in the chat and the user must tap Add. Say that. Do not say it was added.
 - set_reminder schedules a notification from this app at a time the user gives ("remind me in an hour"). Use it for reminders. Use set_alarm only when he asks for an alarm or wake-up.
@@ -93,7 +94,11 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
                     .put("start", str("Local start date and time as YYYY-MM-DDTHH:MM, for example 2026-12-05T15:00."))
                     .put("duration_minutes", JSONObject().put("type", "integer").put("description", "Length in minutes. Use 60 if not given.")))
                 .put("required", JSONArray().put("title").put("start")))
-        return JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(alarm).put(rem).put(open).put(cal)))
+        val read = JSONObject()
+            .put("name", "read_screen")
+            .put("description", "Read the text and the pressable elements currently shown on the phone's screen. Read only: it cannot tap, type or change anything. Works only for apps the user has allowed, and only while he has turned screen reading on.")
+            .put("parameters", JSONObject().put("type", "object").put("properties", JSONObject()))
+        return JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(alarm).put(rem).put(open).put(cal).put(read)))
     }
 
     /**
