@@ -36,7 +36,8 @@ object GeminiClient {
 
     private class HttpFailure(msg: String) : Exception(msg)
 
-    fun systemPrompt(now: Date = Date()): String {
+    /** Used only if assets/rules.md is missing, so the assistant never runs with no instructions. */
+    fun fallbackPrompt(now: Date = Date()): String {
         val tz = TimeZone.getDefault()
         val fmt = SimpleDateFormat("EEEE yyyy-MM-dd HH:mm", Locale.US).apply { timeZone = tz }
         return """
@@ -111,6 +112,7 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
         history: List<Turn>,
         userText: String,
         media: List<MediaPart> = emptyList(),
+        rules: String = "",
         onTool: suspend (name: String, args: JSONObject) -> JSONObject
     ): GeminiResult {
         if (!Regex("[A-Za-z0-9._-]{2,60}").matches(model)) return GeminiResult.Failure("The model name in Settings is not valid.")
@@ -135,7 +137,8 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
         }
         userParts.put(JSONObject().put("text", userText))
         contents.put(JSONObject().put("role", "user").put("parts", userParts))
-        val system = JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt())))
+        val instructions = rules.ifBlank { fallbackPrompt() }
+        val system = JSONObject().put("parts", JSONArray().put(JSONObject().put("text", instructions)))
         return try {
             var rounds = 0
             while (rounds < MAX_ROUNDS) {
@@ -144,6 +147,14 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
                     .put("systemInstruction", system)
                     .put("contents", contents)
                     .put("tools", tools())
+                // A small thinking budget on models that support it, so harder requests get a moment of
+                // thought without a slow, quota-burning answer. Lite models do not take this field.
+                thinkingBudget(model)?.let { budget ->
+                    body.put(
+                        "generationConfig",
+                        JSONObject().put("thinkingConfig", JSONObject().put("thinkingBudget", budget))
+                    )
+                }
                 val resp = withContext(Dispatchers.IO) { post(apiKey, model, body.toString()) }
                 val candidate = resp.optJSONArray("candidates")?.optJSONObject(0)
                     ?: return GeminiResult.Failure(blockedMessage(resp))
@@ -193,6 +204,13 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
         } catch (e: Exception) {
             GeminiResult.Failure("Something went wrong talking to Gemini (${e.javaClass.simpleName}).")
         }
+    }
+
+    /** Small thinking budget for models that accept one; null for the lite models and anything older. */
+    internal fun thinkingBudget(model: String): Int? {
+        val m = model.lowercase()
+        if (m.contains("lite") || m.contains("8b")) return null
+        return if (m.contains("2.5") || m.startsWith("gemini-3")) 256 else null
     }
 
     private fun blockedMessage(resp: JSONObject): String {

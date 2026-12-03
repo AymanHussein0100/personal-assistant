@@ -235,4 +235,29 @@
     <string name="screen_not_allowed">I am not allowed to read %1$s. You can turn it on in Settings, Screen reading apps.</string>
     <string name="snack_screen_not_allowed">%1$s is not on the allowed list</string>
     <string name="choose_apps">Choose apps</string>
+    <string name="intro_tagline">Your phone, handled.</string>
+    <!-- v0.7: local profile -->
+    <string name="profile_title">Profile</string>
+    <string name="profile_link_help">What the assistant knows about you. Stored on this phone only.</string>
+    <string name="profile_help">This goes into the assistant\'s instructions with every message, so it knows who it is talking to. It is stored on this phone in the app\'s own storage, and it is sent only to Google\'s Gemini API inside the normal request, the same place your messages go. Leave anything blank if you do not want to share it.</string>
+    <string name="profile_examples">Helpful things to write: that you study or work and where, that you are usually up late, that you prefer short answers in Egyptian Arabic, that it can set reminders without asking, or a name or a detail you keep having to repeat.</string>
+    <string name="profile_name">Your name</string>
+    <string name="profile_name_hint">What should I call you?</string>
+    <string name="profile_work">What you do</string>
+    <string name="profile_work_hint">Study, work, projects, whatever fills your days</string>
+    <string name="profile_day">Your usual day</string>
+    <string name="profile_day_hint">When you wake, when you are busy, when you are free</string>
+    <string name="profile_tone">How you like to be spoken to</string>
+    <string name="profile_tone_hint">Short answers, Egyptian Arabic, no formal tone, no emoji</string>
+    <string name="profile_auto">Handle without asking</string>
+    <string name="profile_auto_hint">Alarms, reminders, opening apps, reading the screen of apps I allowed</string>
+    <string name="profile_remember">Anything to remember</string>
+    <string name="profile_remember_hint">Names, places, habits, things you keep repeating</string>
+    <string name="profile_save">Save profile</string>
+    <string name="profile_clear">Clear profile</string>
+    <string name="profile_clear_title">Clear your profile?</string>
+    <string name="profile_clear_body">This deletes everything you wrote here from this phone. The assistant goes back to knowing nothing about you.</string>
+    <string name="profile_saved">Profile saved. I will use it from now on.</string>
+    <string name="profile_cleared">Profile cleared.</string>
+    <string name="profile_summary_title">What I will read</string>
 </resources>

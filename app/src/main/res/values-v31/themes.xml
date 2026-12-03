@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+ system splash: the robot mark on the app background, then the in-app intro takes over. -->
+    <style name="Theme.PersonalAssistant.Splash" parent="Theme.PersonalAssistant">
+        <item name="android:windowSplashScreenBackground">#313338</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#1E1F22</item>
+        <item name="android:windowSplashScreenAnimationDuration">180</item>
+    </style>
+</resources>

@@ -16,7 +16,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -25,6 +36,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -79,6 +91,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,7 +106,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
@@ -124,7 +139,12 @@ class MainActivity : ComponentActivity() {
         chat.startActivityHandler = { intent -> startActivity(intent) }
         chat.checkOnLaunch()
         setContent {
-            AppTheme { ChatScreen(chat) }
+            AppTheme {
+                androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+                    ChatScreen(chat)
+                    IntroGate()
+                }
+            }
         }
     }
 
@@ -229,6 +249,12 @@ private fun ChatScreen(chat: ChatViewModel) {
     }
 
     chat.pendingMedia?.let { MediaConsentDialog(chat) }
+
+    if (chat.screen == Screen.Profile) {
+        BackHandler { chat.closeProfile() }
+        ProfileScreen(chat, snackbarHost)
+        return
+    }
 
     if (chat.screen == Screen.Allowlist) {
         BackHandler { chat.closeAllowlist() }
@@ -376,7 +402,9 @@ private fun MediaConsentDialog(chat: ChatViewModel) {
 
 @Composable
 private fun EmptyState(chat: ChatViewModel) {
-    Column(
+    Box(modifier = Modifier.fillMaxSize().background(Palette.ScreenShade)) {
+        Box(modifier = Modifier.fillMaxSize().background(Palette.EmptyGlow))
+        Column(
         modifier = Modifier.fillMaxSize().padding(Space.x3),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -386,7 +414,7 @@ private fun EmptyState(chat: ChatViewModel) {
             contentAlignment = Alignment.Center
         ) { Icon(AppIcons.SmartToy, contentDescription = null, tint = Color.White, modifier = Modifier.size(40.dp)) }
         Spacer(Modifier.height(Space.x2))
-        Text(stringResource(R.string.empty_title), color = Palette.Text, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+        Text(stringResource(R.string.empty_title), color = Palette.TextStrong, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
         Spacer(Modifier.height(Space.x1))
         Text(
             stringResource(if (chat.hasKey) R.string.empty_body_ai else R.string.empty_body_no_ai),
@@ -397,9 +425,9 @@ private fun EmptyState(chat: ChatViewModel) {
         suggestions.forEach { res ->
             val text = stringResource(res)
             Surface(
-                modifier = Modifier.padding(vertical = Space.half).clip(RoundedCornerShape(20.dp)).clickable { chat.send(text) },
+                modifier = Modifier.padding(vertical = Space.half).clip(RoundedCornerShape(20.dp)).border(1.dp, Palette.Hairline, RoundedCornerShape(20.dp)).clickable { chat.send(text) },
                 shape = RoundedCornerShape(20.dp),
-                color = Palette.Surface
+                color = Palette.SurfaceElevated
             ) {
                 Text(text, color = Palette.Text, style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(horizontal = Space.x2, vertical = 12.dp))
@@ -408,6 +436,7 @@ private fun EmptyState(chat: ChatViewModel) {
         if (!chat.hasKey) {
             Spacer(Modifier.height(Space.x1))
             TextButton(onClick = { chat.openSettings() }) { Text(stringResource(R.string.empty_add_key), color = Palette.Accent) }
+        }
         }
     }
 }
@@ -465,8 +494,11 @@ private fun MessageList(chat: ChatViewModel, modifier: Modifier, onAddEvent: (Lo
     val listState = rememberLazyListState()
     val count = chat.messages.size
     val lastText = chat.messages.lastOrNull()?.text
+    val reduce = LocalReduceMotion.current
     LaunchedEffect(count, lastText) {
-        if (count > 0) listState.animateScrollToItem(count - 1)
+        if (count > 0) {
+            if (reduce) listState.scrollToItem(count - 1) else listState.animateScrollToItem(count - 1)
+        }
     }
     LazyColumn(
         state = listState,
@@ -475,9 +507,23 @@ private fun MessageList(chat: ChatViewModel, modifier: Modifier, onAddEvent: (Lo
         verticalArrangement = Arrangement.spacedBy(Space.x1)
     ) {
         items(chat.messages, key = { it.id }) { msg ->
-            Bubble(msg, playing = chat.playingId == msg.id, onPlay = { chat.togglePlay(msg) },
-                onAddEvent = { onAddEvent(msg.id) }, onCancelEvent = { chat.cancelEvent(msg.id) },
-                onCopied = { chat.notifyCopied() })
+            val bubble = @Composable {
+                Bubble(msg, playing = chat.playingId == msg.id, onPlay = { chat.togglePlay(msg) },
+                    onAddEvent = { onAddEvent(msg.id) }, onCancelEvent = { chat.cancelEvent(msg.id) },
+                    onCopied = { chat.notifyCopied() })
+            }
+            // Only messages that arrive while the screen is open move in. A restored chat just appears.
+            val openedAt = remember { System.currentTimeMillis() }
+            if (msg.timeMillis > openedAt - 1200) {
+                val appear = remember(msg.id) { MutableTransitionState(false).apply { targetState = true } }
+                val d = motionMillis(220)
+                AnimatedVisibility(
+                    visibleState = appear,
+                    enter = fadeIn(tween(d)) + slideInVertically(tween(d)) { it / 5 }
+                ) { bubble() }
+            } else {
+                bubble()
+            }
         }
     }
 }
@@ -490,7 +536,7 @@ private fun Bubble(
 ) {
     val context = LocalContext.current
     val mine = msg.fromUser
-    val fill = if (mine) Palette.Accent else Palette.Surface
+    val fill: Brush = if (mine) Palette.AccentBrush else SolidColor(Palette.Surface)
     val textColor = if (mine) Color.White else Palette.Text
     val tail = 6.dp
     Column(
@@ -681,6 +727,7 @@ private fun PendingAttachmentChip(chat: ChatViewModel) {
 /** The thinking, listening or looking state: pulsing dots and an optional label. */
 @Composable
 private fun ThinkingRow(label: String) {
+    val reduce = LocalReduceMotion.current
     val transition = rememberInfiniteTransition(label = "thinking")
     Row(
         horizontalArrangement = Arrangement.spacedBy(Space.half + 1.dp),
@@ -689,11 +736,16 @@ private fun ThinkingRow(label: String) {
     ) {
         for (i in 0 until 3) {
             val a by transition.animateFloat(
-                initialValue = 0.25f, targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(500, delayMillis = i * 160), RepeatMode.Reverse),
+                initialValue = if (reduce) 0.7f else 0.25f, targetValue = if (reduce) 0.7f else 1f,
+                animationSpec = infiniteRepeatable(tween(620, delayMillis = i * 130), RepeatMode.Reverse),
                 label = "dot$i"
             )
-            Box(modifier = Modifier.size(8.dp).alpha(a).clip(CircleShape).background(Palette.TextSecondary))
+            val dotScale by transition.animateFloat(
+                initialValue = if (reduce) 1f else 0.82f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(620, delayMillis = i * 130), RepeatMode.Reverse),
+                label = "dotScale$i"
+            )
+            Box(modifier = Modifier.size(8.dp).scale(dotScale).alpha(a).clip(CircleShape).background(Palette.TextSecondary))
         }
         if (label.isNotEmpty()) {
             Text(label, color = Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = Space.x1))
@@ -706,17 +758,61 @@ private fun ThinkingRow(label: String) {
 private fun RoundActionButton(icon: ImageVector, description: String, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.9f else 1f, label = "press")
+    val reduce = LocalReduceMotion.current
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.9f else 1f,
+        animationSpec = if (reduce) tween(0) else spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium),
+        label = "press"
+    )
     Box(
         modifier = Modifier
             .size(48.dp)
-            .scale(scale)
+            .scale(pressScale)
             .clip(CircleShape)
-            .background(if (pressed) Color(0xFF4752C4) else Palette.Accent)
+            .background(if (pressed) Palette.AccentSoft else Palette.Accent)
             .clickable(interactionSource = source, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = description, tint = Color.White, modifier = Modifier.size(24.dp))
+    }
+}
+
+/** The round button on the right of the composer. It morphs between the mic and the send arrow. */
+@Composable
+private fun SendMicButton(send: Boolean, description: String, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val reduce = LocalReduceMotion.current
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.9f else 1f,
+        animationSpec = if (reduce) tween(0) else spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium),
+        label = "sendPress"
+    )
+    val d = motionMillis(160)
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .scale(pressScale)
+            .clip(CircleShape)
+            .background(if (pressed) Palette.AccentSoft else Palette.Accent)
+            .clickable(interactionSource = source, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        AnimatedContent(
+            targetState = send,
+            transitionSpec = {
+                (scaleIn(tween(d), initialScale = 0.7f) + fadeIn(tween(d))) togetherWith
+                    (scaleOut(tween(d), targetScale = 0.7f) + fadeOut(tween(d)))
+            },
+            label = "micToSend"
+        ) { isSend ->
+            Icon(
+                if (isSend) AppIcons.Send else AppIcons.Mic,
+                contentDescription = description,
+                tint = Color.White,
+                modifier = Modifier.size(24.dp)
+            )
+        }
     }
 }
 
@@ -745,7 +841,8 @@ private fun InputBar(chat: ChatViewModel, onPickFile: () -> Unit, onMic: () -> U
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(28.dp))
-                    .background(Palette.Surface),
+                    .background(Palette.Surface)
+                    .border(1.dp, Palette.Hairline, RoundedCornerShape(28.dp)),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onPickFile) {
@@ -773,11 +870,18 @@ private fun InputBar(chat: ChatViewModel, onPickFile: () -> Unit, onMic: () -> U
             }
         }
         Spacer(modifier = Modifier.size(Space.x1))
-        when {
-            chat.recording -> RoundActionButton(AppIcons.Send, stringResource(R.string.send)) { chat.stopRecordingAndSend() }
-            canSend -> RoundActionButton(AppIcons.Send, stringResource(R.string.send)) { submit() }
-            else -> RoundActionButton(AppIcons.Mic, stringResource(R.string.record)) { onMic() }
-        }
+        val sendMode = chat.recording || canSend
+        SendMicButton(
+            send = sendMode,
+            description = stringResource(if (sendMode) R.string.send else R.string.record),
+            onClick = {
+                when {
+                    chat.recording -> chat.stopRecordingAndSend()
+                    canSend -> submit()
+                    else -> onMic()
+                }
+            }
+        )
     }
 }
 
@@ -847,6 +951,7 @@ private fun SettingsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState)
             verticalArrangement = Arrangement.spacedBy(Space.x1 + Space.half)
         ) {
             PermissionsLink(AppIcons.Lock, R.string.permissions_title, R.string.permissions_link_help) { chat.openPermissions() }
+            PermissionsLink(AppIcons.Description, R.string.profile_title, R.string.profile_link_help) { chat.openProfile() }
             Spacer(Modifier.height(Space.x1))
             SectionTitle(stringResource(R.string.settings_key_title))
             Text(stringResource(R.string.settings_key_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -931,6 +1036,177 @@ private fun SettingsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState)
             }
             TextButton(onClick = { openUrl(FreeTier.USAGE_URL) }) { Text(stringResource(R.string.usage_open_ai_studio), color = Palette.Accent) }
             TextButton(onClick = { openUrl(FreeTier.RATE_LIMIT_URL) }) { Text(stringResource(R.string.usage_open_limits_doc), color = Palette.Accent) }
+        }
+    }
+}
+
+@Composable
+private fun ProfileScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState) {
+    val start = chat.profile
+    var name by rememberSaveable { mutableStateOf(start.name) }
+    var work by rememberSaveable { mutableStateOf(start.work) }
+    var day by rememberSaveable { mutableStateOf(start.day) }
+    var tone by rememberSaveable { mutableStateOf(start.tone) }
+    var autoHandle by rememberSaveable { mutableStateOf(start.autoHandle) }
+    var rememberMore by rememberSaveable { mutableStateOf(start.remember) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val draft = Profile(name, work, day, tone, autoHandle, rememberMore)
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            containerColor = Palette.SurfaceHigh,
+            title = { Text(stringResource(R.string.profile_clear_title), color = Palette.Text) },
+            text = { Text(stringResource(R.string.profile_clear_body), color = Palette.TextSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    chat.clearProfile()
+                    name = ""; work = ""; day = ""; tone = ""; autoHandle = ""; rememberMore = ""
+                }) { Text(stringResource(R.string.profile_clear), color = Palette.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.event_cancel), color = Palette.TextSecondary) }
+            }
+        )
+    }
+
+    Scaffold(
+        containerColor = Palette.Background,
+        snackbarHost = { SnackbarHost(snackbarHost) { AppSnackbar(it) } },
+        topBar = {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(Palette.SurfaceDeep).statusBarsPadding().padding(horizontal = Space.half, vertical = Space.half),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { chat.closeProfile() }) {
+                    Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.back), tint = Palette.Text)
+                }
+                Text(stringResource(R.string.profile_title), color = Palette.Text, style = MaterialTheme.typography.titleLarge)
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(Space.x2),
+            verticalArrangement = Arrangement.spacedBy(Space.x1)
+        ) {
+            Text(stringResource(R.string.profile_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.profile_examples), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            ProfileField(R.string.profile_name, R.string.profile_name_hint, name) { name = it }
+            ProfileField(R.string.profile_work, R.string.profile_work_hint, work) { work = it }
+            ProfileField(R.string.profile_day, R.string.profile_day_hint, day) { day = it }
+            ProfileField(R.string.profile_tone, R.string.profile_tone_hint, tone) { tone = it }
+            ProfileField(R.string.profile_auto, R.string.profile_auto_hint, autoHandle) { autoHandle = it }
+            ProfileField(R.string.profile_remember, R.string.profile_remember_hint, rememberMore) { rememberMore = it }
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
+                Button(
+                    onClick = { chat.saveProfile(draft) },
+                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent)
+                ) { Text(stringResource(R.string.profile_save)) }
+                if (!start.isEmpty) {
+                    OutlinedButton(onClick = { confirmClear = true }) {
+                        Text(stringResource(R.string.profile_clear), color = Palette.Danger)
+                    }
+                }
+            }
+            if (!start.isEmpty) {
+                Spacer(Modifier.height(Space.x1))
+                SectionTitle(stringResource(R.string.profile_summary_title))
+                Text(
+                    ProfileStore.block(start),
+                    color = Palette.TextSecondary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileField(label: Int, hint: Int, value: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(stringResource(label)) },
+        placeholder = { Text(stringResource(hint), color = Palette.TextSecondary) },
+        minLines = 2,
+        maxLines = 6,
+        colors = fieldColors()
+    )
+}
+
+@Composable
+private fun IntroGate() {
+    var visible by remember { mutableStateOf(true) }
+    if (!visible) return
+    IntroOverlay { visible = false }
+}
+
+/** The short in-app intro: the mark settles, then the chat fades in behind it. Tap anywhere to skip. */
+@Composable
+private fun IntroOverlay(onDone: () -> Unit) {
+    val reduce = LocalReduceMotion.current
+    val fade = remember { Animatable(if (reduce) 1f else 0f) }
+    val markScale = remember { Animatable(if (reduce) 1f else 0.82f) }
+    var done by remember { mutableStateOf(false) }
+    fun finish() {
+        if (!done) {
+            done = true
+            onDone()
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (reduce) {
+            delay(320)
+            finish()
+            return@LaunchedEffect
+        }
+        launch { markScale.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow)) }
+        fade.animateTo(1f, tween(200))
+        delay(560)
+        fade.animateTo(0f, tween(220))
+        finish()
+    }
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Palette.Background)
+            .clickable(interactionSource = interaction, indication = null) { finish() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier
+                    .size(88.dp)
+                    .scale(markScale.value)
+                    .alpha(fade.value)
+                    .clip(CircleShape)
+                    .background(Palette.AccentBrush),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(AppIcons.SmartToy, contentDescription = null, tint = Color.White, modifier = Modifier.size(48.dp))
+            }
+            Spacer(Modifier.height(Space.x2))
+            Text(
+                stringResource(R.string.app_name),
+                color = Palette.TextStrong,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.alpha(fade.value)
+            )
+            Text(
+                stringResource(R.string.intro_tagline),
+                color = Palette.TextSecondary,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.alpha(fade.value).padding(top = Space.half)
+            )
         }
     }
 }

@@ -57,7 +57,7 @@ data class ChatMessage(
     val ai: Boolean = false
 )
 
-enum class Screen { Chat, Settings, Permissions, Allowlist }
+enum class Screen { Chat, Settings, Permissions, Allowlist, Profile }
 
 enum class SnackKind { Success, Error, Info }
 
@@ -247,6 +247,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         screen = Screen.Settings
     }
 
+    // ---- profile ----
+
+    var profile by mutableStateOf(ProfileStore.load(app))
+        private set
+
+    fun openProfile() {
+        profile = ProfileStore.load(ctx())
+        screen = Screen.Profile
+    }
+
+    fun closeProfile() {
+        screen = Screen.Settings
+    }
+
+    fun saveProfile(p: Profile) {
+        ProfileStore.save(ctx(), p)
+        profile = ProfileStore.load(ctx())
+        snack(ctx().getString(R.string.profile_saved), SnackKind.Success)
+    }
+
+    fun clearProfile() {
+        ProfileStore.clear(ctx())
+        profile = Profile()
+        snack(ctx().getString(R.string.profile_cleared), SnackKind.Info)
+    }
+
     fun openAllowlist() {
         screen = Screen.Allowlist
     }
@@ -426,7 +452,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Returns the reply text and whether it came from Gemini. */
     private suspend fun aiReply(text: String, media: List<MediaPart>, historyText: String): Pair<String, Boolean> {
         val key = SecureStore.getKey(ctx()) ?: return localReply(text, aiDown = null) to false
-        val result = GeminiClient.chat(key, SecureStore.getModel(ctx()), aiHistory.takeLast(10).toList(), text, media) { name, args ->
+        val result = GeminiClient.chat(key, SecureStore.getModel(ctx()), aiHistory.takeLast(10).toList(), text, media, Rules.prompt(ctx())) { name, args ->
             withContext(Dispatchers.Main) { runTool(name, args) }
         }
         usageTick++

@@ -5,4 +5,8 @@
         <item name="android:navigationBarColor">#1E1F22</item>
         <item name="android:colorBackground">#313338</item>
     </style>
+    <!-- Pre-Android 12 splash: just the app background while the activity starts. -->
+    <style name="Theme.PersonalAssistant.Splash" parent="Theme.PersonalAssistant">
+        <item name="android:windowBackground">#313338</item>
+    </style>
 </resources>
