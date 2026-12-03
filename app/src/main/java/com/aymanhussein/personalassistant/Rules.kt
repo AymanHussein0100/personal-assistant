@@ -36,12 +36,38 @@ object Rules {
             .replace("{{VERSION}}", version)
     }
 
-    /** The rules as sent to the model. Falls back to the built-in text if the asset is missing. */
-    fun prompt(context: Context): String {
-        val filled = fill(template(context), Date(), TimeZone.getDefault(), Updater.installedVersion(context))
-        val rules = filled.ifBlank { GeminiClient.fallbackPrompt() }
-        // The profile goes ahead of the rules so the assistant reads who it is talking to first.
-        val profile = ProfileStore.promptBlock(context)
-        return if (profile.isBlank()) rules else profile + "\n\n" + rules
+    private fun filled(context: Context): String {
+        val text = fill(template(context), Date(), TimeZone.getDefault(), Updater.installedVersion(context))
+        return text.ifBlank { GeminiClient.fallbackPrompt() }
     }
+
+    /**
+     * The rules as sent for one message: the core sections always, a tool's section only when that tool is in
+     * play, and the profile only when he turned it on and the message needs it.
+     */
+    fun prompt(
+        context: Context,
+        message: String = "",
+        media: Boolean = false,
+        toolsInPlay: Set<String> = emptySet(),
+        summary: String = ""
+    ): String {
+        val sending = SecureStore.profileSend(context)
+        val profile = if (sending) ProfileStore.load(context) else Profile()
+        val card = if (sending) ProfileStore.card(profile) else ""
+        val full = if (sending) ProfileStore.block(profile) else ""
+        return PromptPlan.compose(
+            markdown = filled(context),
+            message = message,
+            toolsInPlay = toolsInPlay,
+            profileCard = card,
+            fullProfile = full,
+            conversationSummary = summary,
+            media = media
+        )
+    }
+
+    /** Every tool section, added from the second round on, once a tool is actually being called. */
+    fun toolSections(context: Context, media: Boolean = false): String =
+        PromptPlan.toolOnly(filled(context), media)
 }

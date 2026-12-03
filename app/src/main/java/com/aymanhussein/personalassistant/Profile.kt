@@ -95,4 +95,31 @@ object ProfileStore {
     }
 
     fun promptBlock(context: Context): String = block(load(context))
+
+    /** Room for the card: a few lines, never the whole profile. */
+    private const val CARD_CHARS = 300
+
+    /**
+     * The short card that may travel with an ordinary message: who he is in one or two lines.
+     * Everything longer stays on the phone unless he asks for it.
+     */
+    fun card(p: Profile): String {
+        if (p.isEmpty) return ""
+        val bits = ArrayList<String>()
+        if (p.name.isNotBlank()) bits += p.name.trim()
+        if (p.work.isNotBlank()) bits += "works as " + p.work.trim()
+        if (p.tone.isNotBlank()) bits += "likes: " + p.tone.trim()
+        if (p.day.isNotBlank()) bits += "usual day: " + p.day.trim()
+        val head = "About him, short: "
+        var body = bits.joinToString("; ")
+        val room = CARD_CHARS - head.length
+        if (body.length > room) {
+            val cut = body.take(room - 1)
+            val stop = maxOf(cut.lastIndexOf(". "), cut.lastIndexOf("، "), cut.lastIndexOf("; "), cut.lastIndexOf(" "))
+            body = cut.take(if (stop > 20) stop else cut.length).trimEnd() + " …"
+        }
+        return head + body
+    }
+
+    fun cardFor(context: Context): String = card(load(context))
 }

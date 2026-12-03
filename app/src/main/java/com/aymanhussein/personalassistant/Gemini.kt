@@ -113,6 +113,7 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
         userText: String,
         media: List<MediaPart> = emptyList(),
         rules: String = "",
+        toolRules: String = "",
         onText: suspend (text: String) -> Unit = {},
         onTool: suspend (name: String, args: JSONObject) -> JSONObject
     ): GeminiResult {
@@ -139,13 +140,17 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
         userParts.put(JSONObject().put("text", userText))
         contents.put(JSONObject().put("role", "user").put("parts", userParts))
         val instructions = rules.ifBlank { fallbackPrompt() }
-        val system = JSONObject().put("parts", JSONArray().put(JSONObject().put("text", instructions)))
+        // Round one sends what the message needs. Once a tool is running, its rules are added for the rest.
+        fun systemFor(round: Int): JSONObject {
+            val text = if (round <= 1 || toolRules.isBlank()) instructions else instructions + "\n\n" + toolRules
+            return JSONObject().put("parts", JSONArray().put(JSONObject().put("text", text)))
+        }
         return try {
             var rounds = 0
             while (rounds < MAX_ROUNDS) {
                 rounds++
                 val body = JSONObject()
-                    .put("systemInstruction", system)
+                    .put("systemInstruction", systemFor(rounds))
                     .put("contents", contents)
                     .put("tools", tools())
                 // A small thinking budget on models that support it, so harder requests get a moment of
@@ -170,6 +175,8 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
                 val calls = streamed.calls
                 // Keep the model's turn exactly as received (it can carry thought signatures), then answer its calls.
                 contents.put(JSONObject().put("role", "model").put("parts", parts))
+                // A screen dump that has already been read is dead weight in every later round.
+                compactUsedToolResults(contents)
                 val answers = JSONArray()
                 for (fc in calls) {
                     val name = fc.optString("name")
@@ -194,6 +201,22 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
             GeminiResult.Failure("Network problem while talking to Gemini. Try again.", offline = true)
         } catch (e: Exception) {
             GeminiResult.Failure("Something went wrong talking to Gemini (${e.javaClass.simpleName}).")
+        }
+    }
+
+    /**
+     * Replaces tool payloads from earlier rounds with a one line stub. The model already read them; keeping a
+     * whole screen of text in the request only costs tokens and time.
+     */
+    private fun compactUsedToolResults(contents: JSONArray) {
+        for (i in 0 until contents.length()) {
+            val parts = contents.optJSONObject(i)?.optJSONArray("parts") ?: continue
+            for (j in 0 until parts.length()) {
+                val fr = parts.optJSONObject(j)?.optJSONObject("functionResponse") ?: continue
+                val resp = fr.optJSONObject("response") ?: continue
+                val status = resp.optString("status").ifBlank { resp.optString("error").ifBlank { "ok" } }
+                fr.put("response", JSONObject().put("status", status).put("already_used", true))
+            }
         }
     }
 

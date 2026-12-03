@@ -322,6 +322,32 @@ private fun ChatScreen(chat: ChatViewModel) {
 
     if (aboutOpen) AboutDialog { aboutOpen = false }
 
+    chat.screenPending?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { chat.screenDecision(false) },
+            containerColor = Palette.SurfaceHigh,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text(stringResource(R.string.screen_send_title, pending.app), color = Palette.TextStrong, style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.screen_send_body), color = Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(Space.x1))
+                    Text(pending.preview, color = Palette.Text, style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { chat.screenDecision(true) }) {
+                    Text(stringResource(R.string.screen_send_yes), color = Palette.Accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { chat.screenDecision(false) }) {
+                    Text(stringResource(R.string.screen_send_no), color = Palette.TextSecondary)
+                }
+            }
+        )
+    }
+
     managing?.let { thread ->
         AlertDialog(
             onDismissRequest = { managing = null },
@@ -1128,6 +1154,19 @@ private fun SettingsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState)
                 Text(stringResource(R.string.settings_model_save), color = Palette.Text)
             }
 
+            Spacer(Modifier.height(Space.x1))
+            SectionTitle(stringResource(R.string.settings_privacy_title))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f).padding(end = Space.x2)) {
+                    Text(stringResource(R.string.settings_profile_send_title), color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
+                    Text(stringResource(R.string.settings_profile_send_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(
+                    checked = chat.profileSend,
+                    onCheckedChange = { chat.updateProfileSend(it) },
+                    colors = SwitchDefaults.colors(checkedTrackColor = Palette.Accent)
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f).padding(end = Space.x2)) {
                     Text(stringResource(R.string.settings_media_title), color = Palette.Text, style = MaterialTheme.typography.bodyLarge)

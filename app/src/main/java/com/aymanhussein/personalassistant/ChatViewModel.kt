@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -27,6 +28,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -71,6 +73,9 @@ enum class PermissionRequest { Notifications }
 /** A voice note or image waiting for the user to say whether it may go to Gemini. */
 data class PendingSend(val messageId: Long, val voice: Boolean)
 
+/** A screen the model asked to see, waiting for his yes before any of it leaves the phone. */
+data class ScreenConsent(val app: String, val preview: String)
+
 /** State of the self-updater, shown as a banner above the chat. */
 sealed class UpdateUi {
     object Hidden : UpdateUi()
@@ -98,6 +103,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var mediaConsent by mutableStateOf(SecureStore.mediaConsent(app))
         private set
     var pendingMedia by mutableStateOf<PendingSend?>(null)
+        private set
+
+    /** A read screen waiting for his answer. Nothing goes to the model until he taps Send. */
+    var screenPending by mutableStateOf<ScreenConsent?>(null)
+        private set
+    private var screenAnswer: CompletableDeferred<Boolean>? = null
+
+    /** Whether a short profile card may travel with a message. Off until he turns it on. */
+    var profileSend by mutableStateOf(SecureStore.profileSend(app))
         private set
 
     var pendingAttachment by mutableStateOf<Attachment?>(null)
@@ -544,6 +558,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         else snack(err, SnackKind.Error)
     }
 
+    /** Turns the short profile card on or off. The full profile never travels unless he asks for it. */
+    fun updateProfileSend(on: Boolean) {
+        profileSend = on
+        SecureStore.setProfileSend(ctx(), on)
+    }
+
+    /** His answer to "send this screen to Gemini?". A timeout counts as no. */
+    fun screenDecision(send: Boolean) {
+        val d = screenAnswer ?: return
+        screenAnswer = null
+        screenPending = null
+        if (!d.isCompleted) d.complete(send)
+    }
+
     fun updateMediaConsent(allowed: Boolean) {
         SecureStore.setMediaConsent(ctx(), allowed)
         mediaConsent = allowed
@@ -697,7 +725,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         onText: suspend (String) -> Unit = {}
     ): Pair<String, Boolean> {
         val key = SecureStore.getKey(ctx()) ?: return localReply(text, aiDown = null) to false
-        val result = GeminiClient.chat(key, SecureStore.getModel(ctx()), aiHistory.takeLast(10).toList(), text, media, Rules.prompt(ctx()), onText) { name, args ->
+        // A short window word for word, the rest as a few lines, so a long chat costs no more than a short one.
+        val (summary, recent) = PromptPlan.window(aiHistory)
+        val instructions = Rules.prompt(
+            ctx(),
+            message = text,
+            media = media.isNotEmpty(),
+            summary = summary
+        )
+        val result = GeminiClient.chat(
+            key,
+            SecureStore.getModel(ctx()),
+            recent,
+            text,
+            media,
+            instructions,
+            Rules.toolSections(ctx(), media.isNotEmpty()),
+            onText
+        ) { name, args ->
             withContext(Dispatchers.Main) { runTool(name, args) }
         }
         usageTick++
@@ -829,7 +874,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- tools the AI can call (run on the main thread) ----
 
-    private fun runTool(name: String, args: JSONObject): JSONObject {
+    private suspend fun runTool(name: String, args: JSONObject): JSONObject {
         val c = ctx()
         return when (name) {
             "set_alarm" -> {
@@ -874,7 +919,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * Reads the screen of an allowed app. Read only: this never presses, types or scrolls, and it says so
      * plainly when screen reading is off or the app in front is not allowed.
      */
-    private fun readScreenTool(): JSONObject {
+    private suspend fun readScreenTool(): JSONObject {
         val c = ctx()
         val svc = ScreenReading.service
         if (svc == null) {
@@ -900,12 +945,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 .put("app", snap.appLabel)
                 .put("note", "The chat already asks the user to allow that app. Do not claim you read anything.")
         }
+        val full = snap.asModelText()
+        // Per read: the text only goes back to the model if he says so here.
+        val allow = withTimeoutOrNull(90_000) {
+            val answer = CompletableDeferred<Boolean>()
+            screenAnswer = answer
+            screenPending = ScreenConsent(snap.appLabel, full.replace(Regex("\\s+"), " ").trim().take(160))
+            answer.await()
+        } ?: false
+        if (!allow) {
+            screenAnswer = null
+            screenPending = null
+            return JSONObject().put("status", "declined_by_user")
+                .put("error", "he did not agree to send this screen to the model")
+                .put("note", "Say plainly that you cannot see the screen without his OK, in one line. Do not ask again in this turn.")
+        }
         return JSONObject().put("status", "ok")
             .put("app", snap.appLabel)
             .put("package", snap.packageName)
             .put("truncated", snap.truncated)
             .put("read_only_note", "You can only read this. You cannot tap, type or scroll.")
-            .put("screen", snap.asModelText())
+            .put("screen", full)
     }
 
     /** Opens an app and says what happened in the user's own words, never a generic failure. */

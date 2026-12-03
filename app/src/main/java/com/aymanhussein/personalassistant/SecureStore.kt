@@ -79,6 +79,14 @@ object SecureStore {
         context.getSharedPreferences(PLAIN_FILE, Context.MODE_PRIVATE).edit().putBoolean("media_to_gemini", allowed).apply()
     }
 
+    /** Whether a short profile card may go to Gemini with messages that need it. Off until he says yes. */
+    fun profileSend(context: Context): Boolean =
+        context.getSharedPreferences(PLAIN_FILE, Context.MODE_PRIVATE).getBoolean("profile_to_gemini", false)
+
+    fun setProfileSend(context: Context, on: Boolean) {
+        context.getSharedPreferences(PLAIN_FILE, Context.MODE_PRIVATE).edit().putBoolean("profile_to_gemini", on).apply()
+    }
+
     fun getModel(context: Context): String =
         context.getSharedPreferences(PLAIN_FILE, Context.MODE_PRIVATE).getString(KEY_MODEL, null)
             ?.takeIf { it.isNotBlank() } ?: DEFAULT_MODEL
