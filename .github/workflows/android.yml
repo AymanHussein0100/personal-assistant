@@ -6,11 +6,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
-    name: Build debug APK
+    name: Build debug APK and publish release
     runs-on: ubuntu-latest
     steps:
       - name: Check out the code
@@ -25,14 +25,34 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Restore the signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/pa.jks"
+            echo "PA_KEYSTORE_PATH=$RUNNER_TEMP/pa.jks" >> "$GITHUB_ENV"
+          else
+            echo "No signing key secret found, using the default debug key."
+          fi
+
       - name: Build the debug APK
+        env:
+          PA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Print the APK path
+      - name: Read the version name
+        id: version
+        run: |
+          VERSION=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "name=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION"
+
+      - name: Name the APK
         run: |
           APK=app/build/outputs/apk/debug/app-debug.apk
           ls -l "$APK"
-          echo "APK path: $APK"
+          cp "$APK" "PersonalAssistant-v${{ steps.version.outputs.name }}.apk"
 
       - name: Upload the debug APK
         uses: actions/upload-artifact@v7
@@ -40,3 +60,23 @@ jobs:
           name: app-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          TAG="v$VERSION"
+          ASSET="PersonalAssistant-v$VERSION.apk"
+          NOTES="release-notes/$VERSION.md"
+          if [ ! -f "$NOTES" ]; then
+            printf 'Automatic build of %s from commit %s.\n\n%s\n' "$TAG" "$GITHUB_SHA" "$(git log -1 --pretty=%B)" > "$RUNNER_TEMP/notes.md"
+            NOTES="$RUNNER_TEMP/notes.md"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists, replacing its APK and notes."
+            gh release upload "$TAG" "$ASSET" --clobber
+            gh release edit "$TAG" --notes-file "$NOTES"
+          else
+            gh release create "$TAG" "$ASSET" --target "$GITHUB_SHA" --title "Personal Assistant $VERSION" --notes-file "$NOTES"
+          fi

@@ -14,8 +14,20 @@ android {
         applicationId = "com.aymanhussein.personalassistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
+    }
+
+    // CI passes a stable keystore through environment variables (stored as GitHub secrets, never in the repo)
+    // so every build is signed with the same key and updates install over each other.
+    val ciKeystore = System.getenv("PA_KEYSTORE_PATH")
+    if (ciKeystore != null) {
+        signingConfigs.getByName("debug") {
+            storeFile = file(ciKeystore)
+            storePassword = System.getenv("PA_KEYSTORE_PASSWORD")
+            keyAlias = "pa"
+            keyPassword = System.getenv("PA_KEYSTORE_PASSWORD")
+        }
     }
 
     buildTypes {
@@ -47,4 +59,5 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.10.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
 }

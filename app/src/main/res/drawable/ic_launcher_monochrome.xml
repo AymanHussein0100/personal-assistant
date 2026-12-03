@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Single-colour silhouette for Android 13 themed icons. Holes use even-odd fill. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- antenna -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M53,29h2v6h-2z M54,25.5m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+    <!-- head with eye and mouth holes, plus ears -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M40,34h28q7,0 7,7v14q0,7 -7,7h-28q-7,0 -7,-7v-14q0,-7 7,-7z M45,47m-4.2,0a4.2,4.2 0,1 1,8.4 0a4.2,4.2 0,1 1,-8.4 0 M63,47m-4.2,0a4.2,4.2 0,1 1,8.4 0a4.2,4.2 0,1 1,-8.4 0 M46,56h16v2h-16z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30.5,42h3.5v12h-3.5z M74,42h3.5v12h-3.5z M50,61h8v6h-8z" />
+    <!-- jacket with the shirt V cut out -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M34,80v-8q0,-6 6,-6h28q6,0 6,6v8z M45.5,66h17l-8.5,11z" />
+    <!-- tie -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M52,67h4l1,3h-6z M51,70h6l1.5,9l-4.5,2l-4.5,-2z" />
+</vector>
