@@ -61,3 +61,27 @@ class CommandParserTest {
         assertEquals(Command.AlarmWithoutTime, CommandParser.parse("نبهني"))
     }
 }
+
+class QuotaMessageTest {
+    private val now = java.time.ZonedDateTime.of(2026, 12, 3, 13, 0, 0, 0, java.time.ZoneId.of("Africa/Cairo"))
+
+    @Test fun dailyQuotaShowsPacificMidnight() {
+        val body = """{"error":{"code":429,"message":"You exceeded your current quota","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaMetric":"generativelanguage.googleapis.com/generate_content_free_tier_requests","quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"34s"}]}}"""
+        val m = UsageStore.quotaMessage(body, "gemini-test", now)
+        assertTrue(m, m.contains("daily request limit"))
+        // Dec 4 00:00 in Los Angeles is 10:00 in Cairo (UTC+2, PST UTC-8), which is tomorrow for the user.
+        assertTrue(m, m.contains("tomorrow 10:00"))
+    }
+
+    @Test fun perMinuteUsesRetryDelay() {
+        val body = """{"error":{"code":429,"message":"Quota exceeded. Please retry in 34.2s.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}]},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"34s"}]}}"""
+        val m = UsageStore.quotaMessage(body, "gemini-test", now)
+        assertTrue(m, m.contains("per-minute request limit"))
+        assertTrue(m, m.contains("35s") || m.contains("34s"))
+    }
+
+    @Test fun unknownBodyStillReadable() {
+        val m = UsageStore.quotaMessage("not json", "gemini-test", now)
+        assertTrue(m, m.startsWith("Quota used up"))
+    }
+}
