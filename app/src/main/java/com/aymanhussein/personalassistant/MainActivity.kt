@@ -1,14 +1,14 @@
 package com.aymanhussein.personalassistant
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.provider.OpenableColumns
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -18,11 +18,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,10 +53,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -62,6 +65,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarData
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarVisuals
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -77,21 +89,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
@@ -120,24 +138,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun readAttachment(context: android.content.Context, uri: Uri): Attachment {
-    var name = "file"
-    var size = 0L
-    try {
-        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-            if (c.moveToFirst()) {
-                val n = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val s = c.getColumnIndex(OpenableColumns.SIZE)
-                if (n >= 0) name = c.getString(n) ?: name
-                if (s >= 0 && !c.isNull(s)) size = c.getLong(s)
-            }
-        }
-    } catch (e: Exception) {
-    }
-    val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-    return Attachment(uri.toString(), name, mime, size)
-}
-
 private fun humanSize(bytes: Long): String = when {
     bytes <= 0 -> ""
     bytes < 1024 -> "$bytes B"
@@ -150,52 +150,89 @@ private fun clockText(ms: Long): String {
     return "%d:%02d".format(s / 60, s % 60)
 }
 
+/** Snackbar content: the message, its kind (for the icon) and the single action. */
+private class AppSnackVisuals(
+    override val message: String,
+    override val actionLabel: String?,
+    val kind: SnackKind
+) : SnackbarVisuals {
+    override val withDismissAction: Boolean = false
+    override val duration: SnackbarDuration = if (actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
+}
+
+@Composable
+private fun AppSnackbar(data: SnackbarData) {
+    val visuals = data.visuals as? AppSnackVisuals
+    val kind = visuals?.kind ?: SnackKind.Info
+    val (icon, tint) = when (kind) {
+        SnackKind.Success -> AppIcons.CheckCircle to Palette.Success
+        SnackKind.Error -> AppIcons.Error to Palette.Danger
+        SnackKind.Info -> AppIcons.Info to Palette.Accent
+    }
+    Surface(
+        modifier = Modifier.padding(horizontal = Space.x2, vertical = Space.x1).fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = Palette.SurfaceHigh,
+        shadowElevation = 6.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(start = Space.x2, top = Space.x1, bottom = Space.x1, end = Space.x1),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+            Text(
+                data.visuals.message,
+                color = Palette.Text,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f).padding(horizontal = Space.x2)
+            )
+            TextButton(onClick = { data.performAction() }) {
+                Text(data.visuals.actionLabel ?: stringResource(R.string.ok), color = Palette.Accent, style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
 @Composable
 private fun ChatScreen(chat: ChatViewModel) {
     val context = LocalContext.current
+    val snackbarHost = remember { SnackbarHostState() }
     var menuOpen by remember { mutableStateOf(false) }
-    var notificationStatus by remember { mutableStateOf<String?>(null) }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        notificationStatus = if (granted) {
-            ReminderScheduler.schedule(context).message
-        } else {
-            context.getString(R.string.status_permission_denied)
+    // Show each snackbar one after another; the action does what the event asked for.
+    LaunchedEffect(Unit) {
+        for (e in chat.snacks) {
+            snackbarHost.currentSnackbarData?.dismiss()
+            val label = e.actionLabel ?: if (e.action != null) context.getString(R.string.open_settings) else null
+            val r = snackbarHost.showSnackbar(AppSnackVisuals(e.message, label, e.kind))
+            if (r == SnackbarResult.ActionPerformed && e.action != null) chat.handleAction(e.action)
         }
     }
 
-    fun runNotificationTest() {
-        val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        if (needsPermission) {
-            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            val result = ReminderScheduler.schedule(context)
-            notificationStatus = result.message
-            if (result.needsExactAlarmSetup && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                try {
-                    context.startActivity(
-                        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + context.packageName))
-                    )
-                } catch (e: Exception) {
-                }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        chat.onNotificationPermissionResult(granted)
+    }
+    LaunchedEffect(Unit) {
+        for (req in chat.permissionRequests) {
+            if (req == PermissionRequest.Notifications && android.os.Build.VERSION.SDK_INT >= 33) {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
     }
 
+    chat.pendingMedia?.let { MediaConsentDialog(chat) }
+
     if (chat.screen == Screen.Settings) {
         BackHandler { chat.closeSettings() }
-        SettingsScreen(chat)
+        SettingsScreen(chat, snackbarHost)
         return
     }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) chat.attach(readAttachment(context, uri))
+        if (uri != null) chat.pickAttachment(uri)
     }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) chat.startRecording() else chat.postAgent(context.getString(R.string.mic_denied))
+        if (granted) chat.startRecording() else chat.micDenied()
     }
     var eventForPermission by remember { mutableStateOf<Long?>(null) }
     val calendarPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -214,43 +251,32 @@ private fun ChatScreen(chat: ChatViewModel) {
                     .fillMaxWidth()
                     .background(Palette.SurfaceDeep)
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = Space.x2, vertical = Space.x1),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
-                    modifier = Modifier.size(36.dp).clip(CircleShape).background(Palette.Accent),
+                    modifier = Modifier.size(40.dp).clip(CircleShape).background(Palette.Accent),
                     contentAlignment = Alignment.Center
-                ) { Text("🤖", fontSize = 18.sp) }
-                Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
-                    Text(
-                        stringResource(R.string.app_name),
-                        color = Palette.Text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp
-                    )
+                ) { Icon(AppIcons.SmartToy, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp)) }
+                Column(modifier = Modifier.weight(1f).padding(start = Space.x2)) {
+                    Text(stringResource(R.string.app_name), color = Palette.Text, style = MaterialTheme.typography.titleMedium)
                     Text(
                         stringResource(
                             if (chat.hasKey) R.string.header_status_ai else R.string.header_status_no_ai,
                             Updater.installedVersion(context)
                         ),
-                        color = Palette.TextSecondary, fontSize = 12.sp
+                        color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall
                     )
                 }
                 Box {
                     IconButton(onClick = { menuOpen = true }) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.menu), tint = Palette.TextSecondary)
+                        Icon(AppIcons.MoreVert, contentDescription = stringResource(R.string.menu), tint = Palette.TextSecondary)
                     }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.menu_settings)) },
-                            onClick = { menuOpen = false; chat.openSettings() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.menu_check_update)) },
-                            onClick = { menuOpen = false; chat.checkForUpdate(manual = true) }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.schedule_button)) },
-                            onClick = { menuOpen = false; runNotificationTest() }
-                        )
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Palette.SurfaceHigh) {
+                        MenuItem(AppIcons.Settings, stringResource(R.string.menu_settings)) { menuOpen = false; chat.openSettings() }
+                        MenuItem(AppIcons.Download, stringResource(R.string.menu_check_update)) { menuOpen = false; chat.checkForUpdate(manual = true) }
+                        MenuItem(AppIcons.Notifications, stringResource(R.string.schedule_button)) { menuOpen = false; chat.runNotificationTest() }
+                        MenuItem(AppIcons.Delete, stringResource(R.string.menu_clear_chat)) { menuOpen = false; chat.clearChat() }
                     }
                 }
             }
@@ -263,24 +289,24 @@ private fun ChatScreen(chat: ChatViewModel) {
                 .imePadding()
         ) {
             UpdateBanner(chat)
-            notificationStatus?.let { msg ->
-                Text(
-                    msg,
-                    color = Palette.TextSecondary, fontSize = 12.sp,
-                    modifier = Modifier.fillMaxWidth().background(Palette.Surface).padding(horizontal = 16.dp, vertical = 6.dp)
-                )
-            }
-            MessageList(
-                chat,
-                modifier = Modifier.weight(1f),
-                onAddEvent = { id ->
-                    if (DeviceActions.hasCalendarPermission(context)) chat.addEvent(id)
-                    else {
-                        eventForPermission = id
-                        calendarPermission.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
-                    }
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (chat.messages.isEmpty()) {
+                    EmptyState(chat)
+                } else {
+                    MessageList(
+                        chat,
+                        modifier = Modifier.fillMaxSize(),
+                        onAddEvent = { id ->
+                            if (DeviceActions.hasCalendarPermission(context)) chat.addEvent(id)
+                            else {
+                                eventForPermission = id
+                                calendarPermission.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+                            }
+                        }
+                    )
                 }
-            )
+                SnackbarHost(snackbarHost, modifier = Modifier.align(Alignment.BottomCenter)) { AppSnackbar(it) }
+            }
             PendingAttachmentChip(chat)
             InputBar(
                 chat,
@@ -295,6 +321,77 @@ private fun ChatScreen(chat: ChatViewModel) {
 }
 
 @Composable
+private fun MenuItem(icon: ImageVector, label: String, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(label, color = Palette.Text, style = MaterialTheme.typography.bodyLarge) },
+        leadingIcon = { Icon(icon, contentDescription = null, tint = Palette.TextSecondary) },
+        onClick = onClick
+    )
+}
+
+@Composable
+private fun MediaConsentDialog(chat: ChatViewModel) {
+    AlertDialog(
+        onDismissRequest = { chat.mediaDecision(sendThis = false, remember = false) },
+        containerColor = Palette.Surface,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text(stringResource(R.string.consent_title), color = Palette.Text, style = MaterialTheme.typography.titleMedium) },
+        text = { Text(stringResource(R.string.consent_body), color = Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium) },
+        confirmButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                TextButton(onClick = { chat.mediaDecision(sendThis = true, remember = true) }) {
+                    Text(stringResource(R.string.consent_always), color = Palette.Accent)
+                }
+                TextButton(onClick = { chat.mediaDecision(sendThis = true, remember = false) }) {
+                    Text(stringResource(R.string.consent_once), color = Palette.Accent)
+                }
+                TextButton(onClick = { chat.mediaDecision(sendThis = false, remember = false) }) {
+                    Text(stringResource(R.string.consent_no), color = Palette.TextSecondary)
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun EmptyState(chat: ChatViewModel) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(Space.x3),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier.size(72.dp).clip(CircleShape).background(Palette.Accent),
+            contentAlignment = Alignment.Center
+        ) { Icon(AppIcons.SmartToy, contentDescription = null, tint = Color.White, modifier = Modifier.size(40.dp)) }
+        Spacer(Modifier.height(Space.x2))
+        Text(stringResource(R.string.empty_title), color = Palette.Text, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(Space.x1))
+        Text(
+            stringResource(if (chat.hasKey) R.string.empty_body_ai else R.string.empty_body_no_ai),
+            color = Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(Space.x3))
+        val suggestions = if (chat.hasKey) listOf(R.string.suggest_alarm, R.string.suggest_reminder, R.string.suggest_open) else listOf(R.string.suggest_alarm)
+        suggestions.forEach { res ->
+            val text = stringResource(res)
+            Surface(
+                modifier = Modifier.padding(vertical = Space.half).clip(RoundedCornerShape(20.dp)).clickable { chat.send(text) },
+                shape = RoundedCornerShape(20.dp),
+                color = Palette.Surface
+            ) {
+                Text(text, color = Palette.Text, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = Space.x2, vertical = 12.dp))
+            }
+        }
+        if (!chat.hasKey) {
+            Spacer(Modifier.height(Space.x1))
+            TextButton(onClick = { chat.openSettings() }) { Text(stringResource(R.string.empty_add_key), color = Palette.Accent) }
+        }
+    }
+}
+
+@Composable
 private fun UpdateBanner(chat: ChatViewModel) {
     val state = chat.update
     if (state is UpdateUi.Hidden) return
@@ -302,43 +399,35 @@ private fun UpdateBanner(chat: ChatViewModel) {
         modifier = Modifier
             .fillMaxWidth()
             .background(Palette.Surface)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = Space.x2, vertical = Space.x1),
+        verticalArrangement = Arrangement.spacedBy(Space.half)
     ) {
         when (state) {
             is UpdateUi.Checking -> BannerText(stringResource(R.string.update_checking))
             is UpdateUi.Available -> {
                 BannerText(stringResource(R.string.update_available, state.info.version))
                 Row {
-                    TextButton(onClick = { chat.downloadUpdate(state.info) }) { Text(stringResource(R.string.update_download)) }
+                    TextButton(onClick = { chat.downloadUpdate(state.info) }) { Text(stringResource(R.string.update_download), color = Palette.Accent) }
                     TextButton(onClick = { chat.dismissUpdate() }) { Text(stringResource(R.string.dismiss), color = Palette.TextSecondary) }
                 }
             }
             is UpdateUi.Downloading -> {
                 BannerText(stringResource(R.string.update_downloading, state.info.version, state.percent))
-                LinearProgressIndicator(
-                    progress = { state.percent / 100f },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = Palette.Accent
-                )
+                LinearProgressIndicator(progress = { state.percent / 100f }, modifier = Modifier.fillMaxWidth(), color = Palette.Accent)
             }
             is UpdateUi.ReadyToInstall -> {
                 BannerText(stringResource(R.string.update_ready, state.info.version))
                 Row {
-                    TextButton(onClick = { chat.install(state.info, state.apk) }) { Text(stringResource(R.string.update_install_again)) }
+                    TextButton(onClick = { chat.install(state.info, state.apk) }) { Text(stringResource(R.string.update_install_again), color = Palette.Accent) }
                     TextButton(onClick = { chat.dismissUpdate() }) { Text(stringResource(R.string.dismiss), color = Palette.TextSecondary) }
                 }
             }
             is UpdateUi.NeedsPermission -> {
                 BannerText(stringResource(R.string.update_needs_permission))
                 Row {
-                    TextButton(onClick = { chat.openInstallSettings() }) { Text(stringResource(R.string.update_open_settings)) }
-                    TextButton(onClick = { chat.install(state.info, state.apk) }) { Text(stringResource(R.string.update_try_again)) }
+                    TextButton(onClick = { chat.openInstallSettings() }) { Text(stringResource(R.string.update_open_settings), color = Palette.Accent) }
+                    TextButton(onClick = { chat.install(state.info, state.apk) }) { Text(stringResource(R.string.update_try_again), color = Palette.Accent) }
                 }
-            }
-            is UpdateUi.Note -> {
-                BannerText(state.message)
-                TextButton(onClick = { chat.dismissUpdate() }) { Text(stringResource(R.string.dismiss), color = Palette.TextSecondary) }
             }
             UpdateUi.Hidden -> Unit
         }
@@ -347,7 +436,7 @@ private fun UpdateBanner(chat: ChatViewModel) {
 
 @Composable
 private fun BannerText(text: String) {
-    Text(text, color = Palette.Text, fontSize = 14.sp)
+    Text(text, color = Palette.Text, style = MaterialTheme.typography.bodyMedium)
 }
 
 @Composable
@@ -360,79 +449,110 @@ private fun MessageList(chat: ChatViewModel, modifier: Modifier, onAddEvent: (Lo
     }
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = Space.x1, vertical = Space.x2),
+        verticalArrangement = Arrangement.spacedBy(Space.x1)
     ) {
         items(chat.messages, key = { it.id }) { msg ->
             Bubble(msg, playing = chat.playingId == msg.id, onPlay = { chat.togglePlay(msg) },
-                onAddEvent = { onAddEvent(msg.id) }, onCancelEvent = { chat.cancelEvent(msg.id) })
+                onAddEvent = { onAddEvent(msg.id) }, onCancelEvent = { chat.cancelEvent(msg.id) },
+                onCopied = { chat.notifyCopied() })
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Bubble(msg: ChatMessage, playing: Boolean, onPlay: () -> Unit, onAddEvent: () -> Unit, onCancelEvent: () -> Unit) {
+private fun Bubble(
+    msg: ChatMessage, playing: Boolean, onPlay: () -> Unit,
+    onAddEvent: () -> Unit, onCancelEvent: () -> Unit, onCopied: () -> Unit
+) {
+    val context = LocalContext.current
     val mine = msg.fromUser
-    val shape = RoundedCornerShape(
-        topStart = 18.dp, topEnd = 18.dp,
-        bottomStart = if (mine) 18.dp else 4.dp,
-        bottomEnd = if (mine) 4.dp else 18.dp
-    )
+    val fill = if (mine) Palette.Accent else Palette.Surface
     val textColor = if (mine) Color.White else Palette.Text
+    val tail = 6.dp
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (mine) Alignment.End else Alignment.Start
     ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 300.dp)
-                .clip(shape)
-                .background(if (mine) Palette.Accent else Palette.Surface)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (msg.thinking) {
-                ThinkingDots()
-            }
-            msg.attachment?.let { AttachmentContent(it, textColor) }
-            msg.voice?.let { VoiceContent(it, playing, onPlay) }
-            msg.event?.let { EventCard(it, onAddEvent, onCancelEvent) }
-            if (msg.text.isNotEmpty()) {
-                Text(
-                    msg.text,
-                    color = textColor,
-                    fontSize = 15.sp,
-                    lineHeight = 21.sp,
-                    style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content)
-                )
+        Box(modifier = Modifier.padding(start = if (mine) 0.dp else tail, end = if (mine) tail else 0.dp)) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 296.dp)
+                    .drawBehind {
+                        val r = 16.dp.toPx()
+                        val small = 4.dp.toPx()
+                        val t = 6.dp.toPx()
+                        val rr = RoundRect(
+                            0f, 0f, size.width, size.height,
+                            topLeftCornerRadius = CornerRadius(r), topRightCornerRadius = CornerRadius(r),
+                            bottomRightCornerRadius = CornerRadius(if (mine) small else r),
+                            bottomLeftCornerRadius = CornerRadius(if (mine) r else small)
+                        )
+                        drawPath(Path().apply { addRoundRect(rr) }, fill)
+                        val tailPath = Path().apply {
+                            if (mine) {
+                                moveTo(size.width - small, size.height - 12.dp.toPx())
+                                lineTo(size.width + t, size.height)
+                                lineTo(size.width - 10.dp.toPx(), size.height)
+                            } else {
+                                moveTo(small, size.height - 12.dp.toPx())
+                                lineTo(-t, size.height)
+                                lineTo(10.dp.toPx(), size.height)
+                            }
+                            close()
+                        }
+                        drawPath(tailPath, fill)
+                    }
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = {
+                            if (msg.text.isNotEmpty()) {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("message", msg.text))
+                                onCopied()
+                            }
+                        }
+                    )
+                    .padding(horizontal = 12.dp, vertical = Space.x1),
+                verticalArrangement = Arrangement.spacedBy(Space.x1)
+            ) {
+                if (msg.thinking) ThinkingRow(msg.text)
+                msg.attachment?.let { AttachmentContent(it, textColor) }
+                msg.voice?.let { VoiceContent(it, playing, onPlay) }
+                msg.event?.let { EventCard(it, onAddEvent, onCancelEvent) }
+                if (msg.text.isNotEmpty() && !msg.thinking) {
+                    Text(
+                        msg.text,
+                        color = textColor,
+                        style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content)
+                    )
+                }
             }
         }
         if (!msg.thinking) {
             Text(
                 DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(msg.timeMillis)),
                 color = Palette.TextSecondary,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 2.dp, start = 6.dp, end = 6.dp)
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(top = Space.half, start = Space.x1, end = Space.x1)
             )
         }
     }
 }
 
 @Composable
-private fun Thumbnail(uri: String, maxSizePx: Int, modifier: Modifier) {
-    val context = LocalContext.current
-    var bitmap by remember(uri) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(uri) {
+private fun Thumbnail(path: String, maxSizePx: Int, modifier: Modifier) {
+    var bitmap by remember(path) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(path) {
         bitmap = withContext(Dispatchers.IO) {
             try {
-                val u = Uri.parse(uri)
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                context.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                BitmapFactory.decodeFile(path, bounds)
                 var sample = 1
                 while (bounds.outWidth / sample > maxSizePx * 2 || bounds.outHeight / sample > maxSizePx * 2) sample *= 2
-                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                context.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, opts) }?.asImageBitmap()
+                BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
             } catch (e: Exception) {
                 null
             }
@@ -442,21 +562,23 @@ private fun Thumbnail(uri: String, maxSizePx: Int, modifier: Modifier) {
     if (bmp != null) {
         Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier)
     } else {
-        Box(modifier = modifier.background(Palette.SurfaceDeep), contentAlignment = Alignment.Center) { Text("🖼", fontSize = 20.sp) }
+        Box(modifier = modifier.background(Palette.SurfaceDeep), contentAlignment = Alignment.Center) {
+            Icon(AppIcons.Image, contentDescription = null, tint = Palette.TextSecondary)
+        }
     }
 }
 
 @Composable
 private fun AttachmentContent(a: Attachment, textColor: Color) {
     if (a.isImage) {
-        Thumbnail(a.uri, 600, Modifier.size(width = 220.dp, height = 160.dp).clip(RoundedCornerShape(12.dp)))
+        Thumbnail(a.path, 600, Modifier.size(width = 224.dp, height = 160.dp).clip(RoundedCornerShape(12.dp)))
     } else {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("📄", fontSize = 24.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
+            Icon(AppIcons.Description, contentDescription = null, tint = textColor, modifier = Modifier.size(32.dp))
             Column {
-                Text(a.name, color = textColor, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(a.name, color = textColor, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val size = humanSize(a.sizeBytes)
-                if (size.isNotEmpty()) Text(size, color = textColor.copy(alpha = 0.7f), fontSize = 12.sp)
+                if (size.isNotEmpty()) Text(size, color = textColor.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -464,18 +586,20 @@ private fun AttachmentContent(a: Attachment, textColor: Color) {
 
 @Composable
 private fun VoiceContent(v: VoiceNote, playing: Boolean, onPlay: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
         Box(
-            modifier = Modifier.size(38.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.22f)),
+            modifier = Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.22f)).clickable(onClick = onPlay),
             contentAlignment = Alignment.Center
         ) {
-            IconButton(onClick = onPlay, modifier = Modifier.size(38.dp)) {
-                Text(if (playing) "⏸" else "▶", fontSize = 16.sp, color = Color.White)
-            }
+            Icon(
+                if (playing) AppIcons.Pause else AppIcons.PlayArrow,
+                contentDescription = stringResource(if (playing) R.string.pause else R.string.play),
+                tint = Color.White
+            )
         }
         Column {
-            Text(stringResource(R.string.voice_note), color = Color.White, fontSize = 14.sp)
-            Text(clockText(v.durationMs), color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp)
+            Text(stringResource(R.string.voice_note), color = Color.White, style = MaterialTheme.typography.bodyMedium)
+            Text(clockText(v.durationMs), color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -483,20 +607,20 @@ private fun VoiceContent(v: VoiceNote, playing: Boolean, onPlay: () -> Unit) {
 @Composable
 private fun EventCard(e: EventProposal, onAdd: () -> Unit, onCancel: () -> Unit) {
     val whenText = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(e.startMillis))
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("📅 " + e.title, color = Palette.Text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
-            style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content))
-        Text(whenText + " · " + stringResource(R.string.event_minutes, e.durationMin), color = Palette.TextSecondary, fontSize = 13.sp)
+    Column(verticalArrangement = Arrangement.spacedBy(Space.half)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
+            Icon(AppIcons.Event, contentDescription = null, tint = Palette.Accent)
+            Text(e.title, color = Palette.Text, style = MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.Content))
+        }
+        Text(whenText + " · " + stringResource(R.string.event_minutes, e.durationMin), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
         when (e.state) {
-            EventState.PENDING -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onAdd, colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent)) {
-                    Text(stringResource(R.string.event_add))
-                }
+            EventState.PENDING -> Row(horizontalArrangement = Arrangement.spacedBy(Space.x1), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = onAdd, colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent)) { Text(stringResource(R.string.event_add)) }
                 TextButton(onClick = onCancel) { Text(stringResource(R.string.event_cancel), color = Palette.TextSecondary) }
             }
-            EventState.ADDED -> Text(stringResource(R.string.event_state_added), color = Palette.TextSecondary, fontSize = 13.sp)
-            EventState.CANCELLED -> Text(stringResource(R.string.event_state_cancelled), color = Palette.TextSecondary, fontSize = 13.sp)
-            EventState.FAILED -> Text(stringResource(R.string.event_state_failed), color = Palette.TextSecondary, fontSize = 13.sp)
+            EventState.ADDED -> Text(stringResource(R.string.event_state_added), color = Palette.Success, style = MaterialTheme.typography.bodySmall)
+            EventState.CANCELLED -> Text(stringResource(R.string.event_state_cancelled), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            EventState.FAILED -> Text(stringResource(R.string.event_state_failed), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -508,58 +632,70 @@ private fun PendingAttachmentChip(chat: ChatViewModel) {
         modifier = Modifier
             .fillMaxWidth()
             .background(Palette.SurfaceDeep)
-            .padding(start = 12.dp, end = 12.dp, top = 8.dp),
+            .padding(start = Space.x1, end = Space.x1, top = Space.x1),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(Palette.Surface)
-                .padding(start = 8.dp, top = 6.dp, bottom = 6.dp, end = 2.dp),
+                .padding(start = Space.x1, top = Space.x1, bottom = Space.x1, end = Space.half),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(Space.x1)
         ) {
-            if (a.isImage) Thumbnail(a.uri, 120, Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)))
-            else Text("📄", fontSize = 24.sp)
+            if (a.isImage) Thumbnail(a.path, 120, Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)))
+            else Icon(AppIcons.Description, contentDescription = null, tint = Palette.TextSecondary, modifier = Modifier.size(32.dp))
             Column(modifier = Modifier.widthIn(max = 220.dp)) {
-                Text(a.name, color = Palette.Text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(a.name, color = Palette.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val size = humanSize(a.sizeBytes)
-                if (size.isNotEmpty()) Text(size, color = Palette.TextSecondary, fontSize = 11.sp)
+                if (size.isNotEmpty()) Text(size, color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
             }
-            IconButton(onClick = { chat.attach(null) }, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_attachment), tint = Palette.TextSecondary)
+            IconButton(onClick = { chat.removeAttachment() }) {
+                Icon(AppIcons.Close, contentDescription = stringResource(R.string.remove_attachment), tint = Palette.TextSecondary)
             }
         }
     }
 }
 
-/** The "thinking" state: three dots that pulse one after another. */
+/** The thinking, listening or looking state: pulsing dots and an optional label. */
 @Composable
-private fun ThinkingDots() {
+private fun ThinkingRow(label: String) {
     val transition = rememberInfiniteTransition(label = "thinking")
     Row(
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(Space.half + 1.dp),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(vertical = 5.dp)
+        modifier = Modifier.padding(vertical = Space.half)
     ) {
         for (i in 0 until 3) {
             val a by transition.animateFloat(
-                initialValue = 0.25f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(500, delayMillis = i * 160),
-                    repeatMode = RepeatMode.Reverse
-                ),
+                initialValue = 0.25f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(500, delayMillis = i * 160), RepeatMode.Reverse),
                 label = "dot$i"
             )
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .alpha(a)
-                    .clip(CircleShape)
-                    .background(Palette.TextSecondary)
-            )
+            Box(modifier = Modifier.size(8.dp).alpha(a).clip(CircleShape).background(Palette.TextSecondary))
         }
+        if (label.isNotEmpty()) {
+            Text(label, color = Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = Space.x1))
+        }
+    }
+}
+
+/** A 48dp round button with a visible pressed state (slight shrink and a darker fill). */
+@Composable
+private fun RoundActionButton(icon: ImageVector, description: String, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.9f else 1f, label = "press")
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .scale(scale)
+            .clip(CircleShape)
+            .background(if (pressed) Color(0xFF4752C4) else Palette.Accent)
+            .clickable(interactionSource = source, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = description, tint = Color.White, modifier = Modifier.size(24.dp))
     }
 }
 
@@ -578,7 +714,7 @@ private fun InputBar(chat: ChatViewModel, onPickFile: () -> Unit, onMic: () -> U
             .fillMaxWidth()
             .background(Palette.SurfaceDeep)
             .navigationBarsPadding()
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = Space.x1, vertical = Space.x1),
         verticalAlignment = Alignment.Bottom
     ) {
         if (chat.recording) {
@@ -587,18 +723,19 @@ private fun InputBar(chat: ChatViewModel, onPickFile: () -> Unit, onMic: () -> U
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(26.dp))
+                    .clip(RoundedCornerShape(28.dp))
                     .background(Palette.Surface),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onPickFile) {
-                    Text("📎", fontSize = 20.sp)
+                    Icon(AppIcons.AttachFile, contentDescription = stringResource(R.string.attach), tint = Palette.TextSecondary)
                 }
                 TextField(
                     value = input,
                     onValueChange = { input = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text(stringResource(R.string.input_hint), color = Palette.TextSecondary) },
+                    placeholder = { Text(stringResource(R.string.input_hint), color = Palette.TextSecondary, style = MaterialTheme.typography.bodyLarge) },
+                    textStyle = MaterialTheme.typography.bodyLarge,
                     maxLines = 5,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { submit() }),
@@ -614,28 +751,11 @@ private fun InputBar(chat: ChatViewModel, onPickFile: () -> Unit, onMic: () -> U
                 )
             }
         }
-        Spacer(modifier = Modifier.size(8.dp))
-        val showSend = chat.recording || canSend
-        Box(
-            modifier = Modifier.size(48.dp).clip(CircleShape).background(Palette.Accent),
-            contentAlignment = Alignment.Center
-        ) {
-            IconButton(
-                onClick = {
-                    when {
-                        chat.recording -> chat.stopRecordingAndSend()
-                        canSend -> submit()
-                        else -> onMic()
-                    }
-                },
-                modifier = Modifier.size(48.dp)
-            ) {
-                if (showSend) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.send), tint = Color.White)
-                } else {
-                    Text("🎤", fontSize = 22.sp)
-                }
-            }
+        Spacer(modifier = Modifier.size(Space.x1))
+        when {
+            chat.recording -> RoundActionButton(AppIcons.Send, stringResource(R.string.send)) { chat.stopRecordingAndSend() }
+            canSend -> RoundActionButton(AppIcons.Send, stringResource(R.string.send)) { submit() }
+            else -> RoundActionButton(AppIcons.Mic, stringResource(R.string.record)) { onMic() }
         }
     }
 }
@@ -649,35 +769,26 @@ private fun RecordingPill(chat: ChatViewModel, modifier: Modifier) {
     )
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(28.dp))
             .background(Palette.Surface)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = Space.half, vertical = Space.half),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(onClick = { chat.cancelRecording() }) {
-            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.record_cancel), tint = Palette.Danger)
+            Icon(AppIcons.Delete, contentDescription = stringResource(R.string.record_cancel), tint = Palette.Danger)
         }
         Box(modifier = Modifier.size(10.dp).alpha(a).clip(CircleShape).background(Palette.Danger))
-        Text(
-            clockText(chat.recordingMs),
-            color = Palette.Text, fontSize = 16.sp,
-            modifier = Modifier.padding(start = 8.dp)
-        )
-        Text(
-            stringResource(R.string.recording_hint),
-            color = Palette.TextSecondary, fontSize = 12.sp,
-            modifier = Modifier.padding(start = 12.dp)
-        )
+        Text(clockText(chat.recordingMs), color = Palette.Text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = Space.x1))
+        Text(stringResource(R.string.recording_hint), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = Space.x2))
     }
 }
 
 @Composable
-private fun SettingsScreen(chat: ChatViewModel) {
+private fun SettingsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState) {
     val context = LocalContext.current
     var keyInput by rememberSaveable { mutableStateOf("") }
     var modelInput by rememberSaveable { mutableStateOf(chat.model) }
-    // Read so the panel redraws after each AI call.
-    @Suppress("UNUSED_VARIABLE") val tick = chat.usageTick
+    @Suppress("UNUSED_VARIABLE") val tick = chat.usageTick // read so the panel redraws after each AI call
     val usage = UsageStore.snapshot()
     val limits = FreeTier.forModel(chat.model)
 
@@ -685,19 +796,22 @@ private fun SettingsScreen(chat: ChatViewModel) {
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: Exception) {
-            chat.postAgent(context.getString(R.string.no_browser))
+            chat.snack(context.getString(R.string.no_browser), SnackKind.Error)
         }
     }
 
     Scaffold(
         containerColor = Palette.Background,
+        snackbarHost = { SnackbarHost(snackbarHost) { AppSnackbar(it) } },
         topBar = {
             Row(
-                modifier = Modifier.fillMaxWidth().background(Palette.SurfaceDeep).statusBarsPadding().padding(horizontal = 4.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().background(Palette.SurfaceDeep).statusBarsPadding().padding(horizontal = Space.half, vertical = Space.half),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = { chat.closeSettings() }) { Text("←", color = Palette.Text, fontSize = 22.sp) }
-                Text(stringResource(R.string.menu_settings), color = Palette.Text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                IconButton(onClick = { chat.closeSettings() }) {
+                    Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.back), tint = Palette.Text)
+                }
+                Text(stringResource(R.string.menu_settings), color = Palette.Text, style = MaterialTheme.typography.titleLarge)
             }
         }
     ) { padding ->
@@ -708,14 +822,14 @@ private fun SettingsScreen(chat: ChatViewModel) {
                 .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(Space.x2),
+            verticalArrangement = Arrangement.spacedBy(Space.x1 + Space.half)
         ) {
             SectionTitle(stringResource(R.string.settings_key_title))
-            Text(stringResource(R.string.settings_key_help), color = Palette.TextSecondary, fontSize = 13.sp)
+            Text(stringResource(R.string.settings_key_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
             Text(
                 stringResource(if (chat.hasKey) R.string.settings_key_present else R.string.settings_key_absent),
-                color = if (chat.hasKey) Palette.Text else Palette.TextSecondary, fontSize = 14.sp, fontWeight = FontWeight.Medium
+                color = if (chat.hasKey) Palette.Success else Palette.TextSecondary, style = MaterialTheme.typography.labelLarge
             )
             OutlinedTextField(
                 value = keyInput,
@@ -727,16 +841,15 @@ private fun SettingsScreen(chat: ChatViewModel) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                 colors = fieldColors()
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { if (chat.saveKey(keyInput)) keyInput = "" },
-                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent)
-                ) { Text(stringResource(R.string.settings_save)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
+                Button(onClick = { if (chat.saveKey(keyInput)) keyInput = "" }, colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent)) {
+                    Text(stringResource(R.string.settings_save))
+                }
                 if (chat.hasKey) {
                     OutlinedButton(onClick = { chat.removeKey() }) { Text(stringResource(R.string.settings_remove), color = Palette.Danger) }
                 }
             }
-            TextButton(onClick = { openUrl("https://aistudio.google.com/apikey") }) { Text(stringResource(R.string.settings_get_key)) }
+            TextButton(onClick = { openUrl("https://aistudio.google.com/apikey") }) { Text(stringResource(R.string.settings_get_key), color = Palette.Accent) }
 
             OutlinedTextField(
                 value = modelInput,
@@ -749,14 +862,25 @@ private fun SettingsScreen(chat: ChatViewModel) {
             OutlinedButton(onClick = { chat.saveModel(modelInput); modelInput = SecureStore.getModel(context) }) {
                 Text(stringResource(R.string.settings_model_save), color = Palette.Text)
             }
-            chat.settingsNote?.let { Text(it, color = Palette.Text, fontSize = 13.sp) }
 
-            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f).padding(end = Space.x2)) {
+                    Text(stringResource(R.string.settings_media_title), color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
+                    Text(stringResource(R.string.settings_media_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(
+                    checked = chat.mediaConsent,
+                    onCheckedChange = { chat.updateMediaConsent(it) },
+                    colors = SwitchDefaults.colors(checkedTrackColor = Palette.Accent)
+                )
+            }
+
+            Spacer(Modifier.height(Space.x1))
             SectionTitle(stringResource(R.string.usage_title))
-            Text(stringResource(R.string.usage_help), color = Palette.TextSecondary, fontSize = 13.sp)
+            Text(stringResource(R.string.usage_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
             UsageRow(stringResource(R.string.usage_requests), usage.requests.toString())
             usage.perModel.forEach { m ->
-                Text("  ${m.model}: ${m.requests}", color = Palette.TextSecondary, fontSize = 12.sp)
+                Text("  ${m.model}: ${m.requests}", color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
             }
             UsageRow(stringResource(R.string.usage_in), "%,d".format(usage.promptTokens))
             UsageRow(stringResource(R.string.usage_out), "%,d".format(usage.outputTokens))
@@ -765,39 +889,39 @@ private fun SettingsScreen(chat: ChatViewModel) {
             UsageRow(stringResource(R.string.usage_failed), usage.failedRequests.toString())
             Text(
                 usage.lastQuotaNote ?: stringResource(R.string.usage_no_quota_hit),
-                color = if (usage.lastQuotaNote != null) Palette.Danger else Palette.TextSecondary, fontSize = 13.sp
+                color = if (usage.lastQuotaNote != null) Palette.Danger else Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium
             )
             Text(
                 stringResource(R.string.usage_reset_note, UsageStore.nextPacificMidnight(java.time.ZonedDateTime.now()).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))),
-                color = Palette.TextSecondary, fontSize = 12.sp
+                color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall
             )
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(Space.x1))
             SectionTitle(stringResource(R.string.limits_title, chat.model))
             if (limits != null) {
                 UsageRow(stringResource(R.string.limits_rpd), limits.perDay)
                 UsageRow(stringResource(R.string.limits_rpm), limits.perMinute)
                 UsageRow(stringResource(R.string.limits_tpm), limits.tokensPerMinute)
-                Text(stringResource(R.string.limits_label, FreeTier.CHECKED), color = Palette.TextSecondary, fontSize = 12.sp)
+                Text(stringResource(R.string.limits_label, FreeTier.CHECKED), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
             } else {
-                Text(stringResource(R.string.limits_unknown, FreeTier.CHECKED), color = Palette.TextSecondary, fontSize = 13.sp)
+                Text(stringResource(R.string.limits_unknown, FreeTier.CHECKED), color = Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium)
             }
-            TextButton(onClick = { openUrl(FreeTier.USAGE_URL) }) { Text(stringResource(R.string.usage_open_ai_studio)) }
-            TextButton(onClick = { openUrl(FreeTier.RATE_LIMIT_URL) }) { Text(stringResource(R.string.usage_open_limits_doc)) }
+            TextButton(onClick = { openUrl(FreeTier.USAGE_URL) }) { Text(stringResource(R.string.usage_open_ai_studio), color = Palette.Accent) }
+            TextButton(onClick = { openUrl(FreeTier.RATE_LIMIT_URL) }) { Text(stringResource(R.string.usage_open_limits_doc), color = Palette.Accent) }
         }
     }
 }
 
 @Composable
 private fun SectionTitle(text: String) {
-    Text(text, color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+    Text(text, color = Palette.Text, style = MaterialTheme.typography.titleMedium)
 }
 
 @Composable
 private fun UsageRow(label: String, value: String) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, color = Palette.Text, fontSize = 14.sp)
-        Text(value, color = Palette.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = Palette.Text, style = MaterialTheme.typography.bodyMedium)
+        Text(value, color = Palette.Text, style = MaterialTheme.typography.labelLarge)
     }
 }
 

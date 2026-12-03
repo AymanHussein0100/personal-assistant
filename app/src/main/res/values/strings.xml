@@ -96,4 +96,63 @@
     <string name="limits_unknown">I do not have free-tier numbers for this model (checked %1$s). Google shows your real limits on the AI Studio page.</string>
     <string name="usage_open_ai_studio">Open AI Studio usage page</string>
     <string name="usage_open_limits_doc">Open Google\'s rate limit docs</string>
+    <!-- v0.4 -->
+    <string name="ok">OK</string>
+    <string name="attach">Attach a file</string>
+    <string name="record">Record a voice note</string>
+    <string name="back">Back</string>
+    <string name="allow">Allow</string>
+    <string name="open_settings">Open settings</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="menu_clear_chat">Clear chat</string>
+
+    <string name="empty_title">Your assistant is ready</string>
+    <string name="empty_body_ai">Ask me anything, or start with one of these.</string>
+    <string name="empty_body_no_ai">Add a Gemini API key in Settings to chat with me. Until then I can still set alarms.</string>
+    <string name="empty_add_key">Add API key</string>
+    <string name="suggest_alarm">Wake me at 7:00 am</string>
+    <string name="suggest_reminder">Remind me to call mom in 30 minutes</string>
+    <string name="suggest_open">What is on my calendar today?</string>
+
+    <string name="consent_title">Send this to Google?</string>
+    <string name="consent_body">To understand this, I have to send it to Google\'s Gemini API. On the free tier Google may use what you send to improve its products. You can change this later in Settings.</string>
+    <string name="consent_once">Send once</string>
+    <string name="consent_always">Always send</string>
+    <string name="consent_no">Do not send</string>
+    <string name="settings_media_title">Send voice notes and photos</string>
+    <string name="settings_media_help">When this is on, voice notes and photos you attach go to Google\'s Gemini API so I can understand them. It is off by default, and I ask each time until you choose Always send.</string>
+    <string name="snack_media_on">Voice notes and photos will be sent to Google.</string>
+    <string name="snack_media_off">Voice notes and photos will stay on this phone.</string>
+
+    <string name="listening">Listening to your voice note…</string>
+    <string name="looking">Looking at your image…</string>
+    <string name="prompt_voice">This is a voice note from me. Tell me what you hear and answer what I ask.</string>
+    <string name="prompt_image">What is in this image? Answer what I would want to know about it.</string>
+    <string name="prompt_image_caption">%1$s\n\n(Answer the message above about the attached image.)</string>
+    <string name="media_needs_key_image">I cannot read images yet because there is no Gemini API key. Add one in Settings, then send it again. The image is still in this chat.</string>
+    <string name="media_needs_key_voice">I cannot listen to voice notes yet because there is no Gemini API key. Add one in Settings, then send it again. The voice note is still in this chat.</string>
+    <string name="media_kept_local">Okay, I did not send it. It stays on this phone.</string>
+    <string name="media_missing">I could not find that file any more. Please attach it again.</string>
+    <string name="media_too_large">That file is too large for me to send. Voice notes need to be under 12 MB.</string>
+    <string name="image_unreadable">I could not read that image. Try another one, or a JPEG or PNG.</string>
+    <string name="file_not_supported">I can read images and voice notes, not that file type. Nothing was sent.</string>
+    <string name="snack_file_too_large">That file is over 25 MB, which is too large to attach.</string>
+    <string name="snack_file_unreadable">I could not open that file. Try picking it again.</string>
+    <string name="generic_error">Something went wrong on my side. Try that again.</string>
+    <string name="snack_no_internet">I could not reach Google. Check your connection and try again.</string>
+
+    <string name="snack_chat_cleared">Chat cleared</string>
+    <string name="undo">Undo</string>
+    <string name="snack_copied">Copied</string>
+    <string name="snack_no_settings_screen">This phone has no app settings screen to open.</string>
+
+    <string name="snack_alarm_opened">Opened the Clock app for %1$s</string>
+    <string name="snack_reminder_set">Reminder set for %1$s</string>
+    <string name="snack_reminder_inexact">Reminder set for %1$s, but Android may fire it a few minutes late without exact alarms</string>
+    <string name="snack_notifications_blocked">Notifications are blocked, so a reminder would not show. Turn them on in Android settings.</string>
+    <string name="snack_notifications_on">Notifications are on</string>
+    <string name="snack_event_added">Added to your calendar</string>
+    <string name="reminder_title">Reminder</string>
+    <string name="reminder_late">This reminder was due earlier. Android may have held it back while the phone was asleep.</string>
 </resources>

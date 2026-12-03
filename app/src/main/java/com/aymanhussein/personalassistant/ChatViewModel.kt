@@ -1,9 +1,19 @@
 package com.aymanhussein.personalassistant
 
+import android.Manifest
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import android.provider.Settings
+import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -12,15 +22,19 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
-data class Attachment(val uri: String, val name: String, val mime: String, val sizeBytes: Long) {
+data class Attachment(val path: String, val name: String, val mime: String, val sizeBytes: Long) {
     val isImage: Boolean get() = mime.startsWith("image/")
 }
 
@@ -38,10 +52,23 @@ data class ChatMessage(
     val thinking: Boolean = false,
     val attachment: Attachment? = null,
     val voice: VoiceNote? = null,
-    val event: EventProposal? = null
+    val event: EventProposal? = null,
+    /** True when the text came from Gemini, so it can go back into the AI conversation history. */
+    val ai: Boolean = false
 )
 
 enum class Screen { Chat, Settings }
+
+enum class SnackKind { Success, Error, Info }
+
+enum class SnackAction { OpenSettings, OpenNotificationSettings, OpenExactAlarmSettings, UndoClear }
+
+data class SnackEvent(val message: String, val kind: SnackKind, val action: SnackAction? = null, val actionLabel: String? = null)
+
+enum class PermissionRequest { Notifications }
+
+/** A voice note or image waiting for the user to say whether it may go to Gemini. */
+data class PendingSend(val messageId: Long, val voice: Boolean)
 
 /** State of the self-updater, shown as a banner above the chat. */
 sealed class UpdateUi {
@@ -52,11 +79,10 @@ sealed class UpdateUi {
     data class ReadyToInstall(val info: UpdateInfo, val apk: File) : UpdateUi()
     /** The "install unknown apps" permission is missing. */
     data class NeedsPermission(val info: UpdateInfo, val apk: File) : UpdateUi()
-    data class Note(val message: String) : UpdateUi()
 }
 
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
-    private val ids = AtomicLong(0)
+    private val ids = AtomicLong(System.currentTimeMillis())
     val messages = mutableStateListOf<ChatMessage>()
     var update by mutableStateOf<UpdateUi>(UpdateUi.Hidden)
         private set
@@ -68,7 +94,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var model by mutableStateOf(SecureStore.getModel(app))
         private set
-    var settingsNote by mutableStateOf<String?>(null)
+    var mediaConsent by mutableStateOf(SecureStore.mediaConsent(app))
+        private set
+    var pendingMedia by mutableStateOf<PendingSend?>(null)
         private set
 
     var pendingAttachment by mutableStateOf<Attachment?>(null)
@@ -80,22 +108,29 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var playingId by mutableStateOf<Long?>(null)
         private set
 
-    private val recorder = VoiceRecorder(app)
-    private var tickJob: Job? = null
-    private var player: MediaPlayer? = null
-    private val aiHistory = ArrayList<Turn>()
+    /** Transient feedback about the app itself. The UI shows each one as a styled snackbar. */
+    val snacks = Channel<SnackEvent>(Channel.BUFFERED)
+    val permissionRequests = Channel<PermissionRequest>(Channel.BUFFERED)
 
     /** Bumped after every AI call so the usage panel redraws. */
     var usageTick by mutableStateOf(0)
         private set
+
+    private val recorder = VoiceRecorder(app)
+    private var tickJob: Job? = null
+    private var player: MediaPlayer? = null
+    private val aiHistory = ArrayList<Turn>()
+    private var clearedBackup: List<ChatMessage>? = null
+    private var notificationTestPending = false
 
     /** Set by the activity so the Clock and other apps open from a foreground context. */
     var startActivityHandler: ((Intent) -> Unit)? = null
 
     init {
         UsageStore.attach(app)
-        File(app.filesDir, "voice").listFiles()?.forEach { it.delete() } // chat history is not saved, so old notes go too
-        messages += ChatMessage(ids.incrementAndGet(), app.getString(R.string.chat_welcome), fromUser = false)
+        messages += ChatStore.load(app)
+        rebuildHistory()
+        cleanOrphans()
     }
 
     private fun ctx(): Application = getApplication()
@@ -105,14 +140,93 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (handler != null) handler(intent) else ctx().startActivity(intent)
     }
 
-    fun postAgent(text: String) {
-        messages += ChatMessage(ids.incrementAndGet(), text, fromUser = false)
+    fun snack(message: String, kind: SnackKind = SnackKind.Info, action: SnackAction? = null, label: String? = null) {
+        snacks.trySend(SnackEvent(message, kind, action, label))
+    }
+
+    private fun commit() {
+        val copy = messages.toList()
+        viewModelScope.launch(Dispatchers.IO) { ChatStore.save(ctx(), copy) }
+    }
+
+    private fun add(m: ChatMessage) {
+        messages += m
+        commit()
+    }
+
+    fun postAgent(text: String) = add(ChatMessage(ids.incrementAndGet(), text, fromUser = false))
+
+    private fun rebuildHistory() {
+        aiHistory.clear()
+        for (m in messages.takeLast(30)) {
+            when {
+                m.fromUser && m.voice != null -> aiHistory += Turn("user", "[voice note]")
+                m.fromUser && m.attachment?.isImage == true -> aiHistory += Turn("user", "[image] " + m.text)
+                m.fromUser && m.text.isNotEmpty() -> aiHistory += Turn("user", m.text)
+                !m.fromUser && m.ai && m.text.isNotEmpty() -> aiHistory += Turn("model", m.text)
+            }
+        }
+        while (aiHistory.size > 20) aiHistory.removeAt(0)
+    }
+
+    /** Removes saved voice notes and attachments that no chat message points to any more. */
+    private fun cleanOrphans() {
+        val used = HashSet<String>()
+        messages.forEach { m -> m.voice?.let { used += it.path }; m.attachment?.let { used += it.path } }
+        viewModelScope.launch(Dispatchers.IO) {
+            listOf("voice", "attachments").forEach { dir ->
+                File(ctx().filesDir, dir).listFiles()?.forEach { f -> if (f.absolutePath !in used) f.delete() }
+            }
+        }
+    }
+
+    // ---- menu actions ----
+
+    fun clearChat() {
+        if (messages.isEmpty()) return
+        clearedBackup = messages.toList()
+        messages.clear()
+        aiHistory.clear()
+        stopPlayback()
+        ChatStore.save(ctx(), emptyList())
+        snack(ctx().getString(R.string.snack_chat_cleared), SnackKind.Info, SnackAction.UndoClear, ctx().getString(R.string.undo))
+    }
+
+    private fun undoClear() {
+        val b = clearedBackup ?: return
+        clearedBackup = null
+        messages.clear()
+        messages += b
+        rebuildHistory()
+        commit()
+    }
+
+    fun handleAction(a: SnackAction) {
+        val c = ctx()
+        when (a) {
+            SnackAction.OpenSettings -> openSettings()
+            SnackAction.UndoClear -> undoClear()
+            SnackAction.OpenNotificationSettings -> openSystemScreen(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, c.packageName)
+            )
+            SnackAction.OpenExactAlarmSettings ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    openSystemScreen(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + c.packageName)))
+                }
+        }
+    }
+
+    private fun openSystemScreen(intent: Intent) {
+        try {
+            launch(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) {
+            snack(ctx().getString(R.string.snack_no_settings_screen), SnackKind.Error)
+        }
     }
 
     // ---- navigation and settings ----
 
     fun openSettings() {
-        settingsNote = null
         usageTick++
         screen = Screen.Settings
     }
@@ -124,7 +238,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun saveKey(raw: String): Boolean {
         val err = SecureStore.saveKey(ctx(), raw)
         hasKey = SecureStore.hasKey(ctx())
-        settingsNote = err ?: ctx().getString(R.string.settings_key_saved)
+        if (err == null) snack(ctx().getString(R.string.settings_key_saved), SnackKind.Success)
+        else snack(err, SnackKind.Error)
         return err == null
     }
 
@@ -132,56 +247,153 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         SecureStore.clearKey(ctx())
         hasKey = SecureStore.hasKey(ctx())
         aiHistory.clear()
-        settingsNote = ctx().getString(R.string.settings_key_removed)
+        snack(ctx().getString(R.string.settings_key_removed), SnackKind.Info)
     }
 
     fun saveModel(raw: String) {
         val err = SecureStore.saveModel(ctx(), raw)
         model = SecureStore.getModel(ctx())
-        settingsNote = err ?: ctx().getString(R.string.settings_model_saved, model)
+        if (err == null) snack(ctx().getString(R.string.settings_model_saved, model), SnackKind.Success)
+        else snack(err, SnackKind.Error)
+    }
+
+    fun updateMediaConsent(allowed: Boolean) {
+        SecureStore.setMediaConsent(ctx(), allowed)
+        mediaConsent = allowed
+        snack(ctx().getString(if (allowed) R.string.snack_media_on else R.string.snack_media_off), SnackKind.Info)
+    }
+
+    fun notifyCopied() = snack(ctx().getString(R.string.snack_copied), SnackKind.Success)
+
+    // ---- attachments ----
+
+    fun pickAttachment(uri: Uri) {
+        val c = ctx()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { copyIntoApp(uri) }
+            when (result) {
+                is Attachment -> {
+                    pendingAttachment?.let { File(it.path).delete() }
+                    pendingAttachment = result
+                }
+                is String -> snack(result, SnackKind.Error)
+            }
+        }
+    }
+
+    /** Copies the picked file into app storage (the picker's access ends with the session). Returns Attachment or an error text. */
+    private fun copyIntoApp(uri: Uri): Any {
+        val c = ctx()
+        var name = "file"
+        var size = 0L
+        try {
+            c.contentResolver.query(uri, null, null, null, null)?.use { cur ->
+                if (cur.moveToFirst()) {
+                    val n = cur.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val s = cur.getColumnIndex(OpenableColumns.SIZE)
+                    if (n >= 0) name = cur.getString(n) ?: name
+                    if (s >= 0 && !cur.isNull(s)) size = cur.getLong(s)
+                }
+            }
+        } catch (e: Exception) {
+        }
+        val limit = 25L * 1024 * 1024
+        if (size > limit) return c.getString(R.string.snack_file_too_large)
+        val mime = c.contentResolver.getType(uri) ?: "application/octet-stream"
+        val dir = File(c.filesDir, "attachments").apply { mkdirs() }
+        val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_").takeLast(60)
+        val out = File(dir, "${System.currentTimeMillis()}-$safe")
+        return try {
+            var total = 0L
+            c.contentResolver.openInputStream(uri)?.use { input ->
+                out.outputStream().use { o ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > limit) { out.delete(); return c.getString(R.string.snack_file_too_large) }
+                        o.write(buf, 0, n)
+                    }
+                }
+            } ?: return c.getString(R.string.snack_file_unreadable)
+            Attachment(out.absolutePath, name, mime, total)
+        } catch (e: Exception) {
+            out.delete()
+            c.getString(R.string.snack_file_unreadable)
+        }
+    }
+
+    fun removeAttachment() {
+        pendingAttachment?.let { File(it.path).delete() }
+        pendingAttachment = null
     }
 
     // ---- sending ----
-
-    fun attach(a: Attachment?) {
-        pendingAttachment = a
-    }
 
     fun send(raw: String) {
         val text = raw.trim()
         val att = pendingAttachment
         if (text.isEmpty() && att == null) return
         pendingAttachment = null
-        messages += ChatMessage(ids.incrementAndGet(), text, fromUser = true, attachment = att)
-        if (att != null) postAgent(ctx().getString(R.string.media_not_yet))
-        if (text.isNotEmpty()) respond(text)
-    }
-
-    private fun respond(text: String) {
-        val thinkingId = ids.incrementAndGet()
-        messages += ChatMessage(thinkingId, "", fromUser = false, thinking = true)
-        viewModelScope.launch {
-            val reply = if (SecureStore.hasKey(ctx())) aiReply(text) else localReply(text, aiDown = null)
-            val i = messages.indexOfFirst { it.id == thinkingId }
-            val msg = ChatMessage(thinkingId, reply, fromUser = false)
-            if (i >= 0) messages[i] = msg else messages += msg
+        val msg = ChatMessage(ids.incrementAndGet(), text, fromUser = true, attachment = att)
+        add(msg)
+        when {
+            att == null -> respond(text)
+            att.isImage && !hasKey -> {
+                postAgent(ctx().getString(R.string.media_needs_key_image))
+                if (text.isNotEmpty()) respond(text)
+            }
+            att.isImage -> requestMediaSend(msg, voice = false)
+            else -> {
+                postAgent(ctx().getString(R.string.file_not_supported))
+                if (text.isNotEmpty()) respond(text)
+            }
         }
     }
 
-    private suspend fun aiReply(text: String): String {
-        val key = SecureStore.getKey(ctx()) ?: return localReply(text, aiDown = null)
-        val result = GeminiClient.chat(key, SecureStore.getModel(ctx()), aiHistory.takeLast(10).toList(), text) { name, args ->
+    private fun respond(text: String) {
+        withThinking(null) {
+            if (SecureStore.hasKey(ctx())) aiReply(text, emptyList(), text) else localReply(text, aiDown = null) to false
+        }
+    }
+
+    /** Shows the thinking bubble, runs [block], then swaps in the reply. [label] is shown next to the dots. */
+    private fun withThinking(label: String?, block: suspend () -> Pair<String, Boolean>) {
+        val thinkingId = ids.incrementAndGet()
+        messages += ChatMessage(thinkingId, label.orEmpty(), fromUser = false, thinking = true)
+        viewModelScope.launch {
+            val (reply, fromAi) = try {
+                block()
+            } catch (e: Exception) {
+                ctx().getString(R.string.generic_error) to false
+            }
+            val i = messages.indexOfFirst { it.id == thinkingId }
+            val m = ChatMessage(thinkingId, reply, fromUser = false, ai = fromAi)
+            if (i >= 0) messages[i] = m else messages += m
+            commit()
+        }
+    }
+
+    /** Returns the reply text and whether it came from Gemini. */
+    private suspend fun aiReply(text: String, media: List<MediaPart>, historyText: String): Pair<String, Boolean> {
+        val key = SecureStore.getKey(ctx()) ?: return localReply(text, aiDown = null) to false
+        val result = GeminiClient.chat(key, SecureStore.getModel(ctx()), aiHistory.takeLast(10).toList(), text, media) { name, args ->
             withContext(Dispatchers.Main) { runTool(name, args) }
         }
         usageTick++
         return when (result) {
             is GeminiResult.Text -> {
-                aiHistory += Turn("user", text)
+                aiHistory += Turn("user", historyText)
                 aiHistory += Turn("model", result.text)
                 while (aiHistory.size > 20) aiHistory.removeAt(0)
-                result.text
+                result.text to true
             }
-            is GeminiResult.Failure -> localReply(text, aiDown = result.message)
+            is GeminiResult.Failure -> {
+                if (result.offline) snack(ctx().getString(R.string.snack_no_internet), SnackKind.Error)
+                val local = if (media.isEmpty() && text.isNotEmpty()) localReply(text, aiDown = result.message) else result.message
+                local to false
+            }
         }
     }
 
@@ -193,6 +405,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val label = CommandParser.format12h(cmd.hour, cmd.minute)
                 try {
                     launch(DeviceActions.alarmIntent(c, cmd.hour, cmd.minute, null))
+                    snack(c.getString(R.string.snack_alarm_opened, label), SnackKind.Success)
                     val note = if (cmd.guessedPeriod) " " + c.getString(R.string.alarm_guess_note) else ""
                     val prefix = if (aiDown != null) aiDown + "\n\n" + c.getString(R.string.ai_down_local_alarm) + " " else ""
                     prefix + c.getString(R.string.alarm_opened, label) + note
@@ -207,6 +420,94 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- sending voice notes and images to Gemini (with the user's say-so) ----
+
+    private fun requestMediaSend(msg: ChatMessage, voice: Boolean) {
+        if (mediaConsent) runMedia(msg, voice) else pendingMedia = PendingSend(msg.id, voice)
+    }
+
+    fun mediaDecision(sendThis: Boolean, remember: Boolean) {
+        val p = pendingMedia ?: return
+        pendingMedia = null
+        if (remember && sendThis) updateMediaConsent(true)
+        val msg = messages.firstOrNull { it.id == p.messageId }
+        if (sendThis && msg != null) runMedia(msg, p.voice)
+        else postAgent(ctx().getString(R.string.media_kept_local))
+    }
+
+    private fun runMedia(msg: ChatMessage, voice: Boolean) {
+        val c = ctx()
+        val label = c.getString(if (voice) R.string.listening else R.string.looking)
+        withThinking(label) {
+            val prepared = withContext(Dispatchers.IO) { prepareMedia(msg, voice) }
+            when (prepared) {
+                is String -> prepared to false
+                is MediaPart -> {
+                    val caption = msg.text
+                    val prompt = when {
+                        voice -> c.getString(R.string.prompt_voice)
+                        caption.isNotEmpty() -> c.getString(R.string.prompt_image_caption, caption)
+                        else -> c.getString(R.string.prompt_image)
+                    }
+                    aiReply(prompt, listOf(prepared), if (voice) "[voice note]" else "[image] $caption")
+                }
+                else -> c.getString(R.string.generic_error) to false
+            }
+        }
+    }
+
+    /** Reads and encodes the media. Returns a MediaPart, or a readable error String. */
+    private fun prepareMedia(msg: ChatMessage, voice: Boolean): Any {
+        val c = ctx()
+        return try {
+            if (voice) {
+                val f = File(msg.voice?.path ?: return c.getString(R.string.media_missing))
+                if (!f.exists()) return c.getString(R.string.media_missing)
+                if (f.length() > 12L * 1024 * 1024) return c.getString(R.string.media_too_large)
+                MediaPart("audio/m4a", Base64.encodeToString(f.readBytes(), Base64.NO_WRAP))
+            } else {
+                val att = msg.attachment ?: return c.getString(R.string.media_missing)
+                val bytes = encodeImage(att.path) ?: return c.getString(R.string.image_unreadable)
+                MediaPart("image/jpeg", Base64.encodeToString(bytes, Base64.NO_WRAP))
+            }
+        } catch (e: OutOfMemoryError) {
+            c.getString(R.string.media_too_large)
+        } catch (e: Exception) {
+            c.getString(R.string.media_missing)
+        }
+    }
+
+    /** Downscales to at most 1568 px on the long side and re-encodes as JPEG, which keeps requests small. */
+    private fun encodeImage(path: String): ByteArray? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1568) sample *= 2
+        var bmp = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val longSide = maxOf(bmp.width, bmp.height)
+        if (longSide > 1568) {
+            val scale = 1568f / longSide
+            bmp = Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true)
+        }
+        val rotation = try {
+            when (ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        } catch (e: Exception) {
+            0f
+        }
+        if (rotation != 0f) {
+            bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rotation) }, true)
+        }
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        return out.toByteArray()
+    }
+
     // ---- tools the AI can call (run on the main thread) ----
 
     private fun runTool(name: String, args: JSONObject): JSONObject {
@@ -217,6 +518,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     ?: return JSONObject().put("error", "time must be HH:MM in 24-hour format")
                 try {
                     launch(DeviceActions.alarmIntent(c, t.first, t.second, args.optString("label")))
+                    snack(c.getString(R.string.snack_alarm_opened, CommandParser.format12h(t.first, t.second)), SnackKind.Success)
                     JSONObject().put("status", "clock_alarm_screen_opened")
                         .put("time", "%02d:%02d".format(t.first, t.second))
                         .put("note", "The user still has to tap save in the Clock app. Nothing is saved yet.")
@@ -226,6 +528,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     JSONObject().put("error", "Android refused to open the clock app")
                 }
             }
+            "set_reminder" -> scheduleReminder(args)
             "open_app" -> {
                 val q = args.optString("app")
                 val found = DeviceActions.findApps(c, q)
@@ -253,7 +556,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     title.isEmpty() -> JSONObject().put("error", "title is missing")
                     start == null -> JSONObject().put("error", "start must be YYYY-MM-DDTHH:MM local time")
                     else -> {
-                        messages += ChatMessage(ids.incrementAndGet(), "", fromUser = false, event = EventProposal(title, start, dur))
+                        add(ChatMessage(ids.incrementAndGet(), "", fromUser = false, event = EventProposal(title, start, dur)))
                         JSONObject().put("status", "awaiting_user_confirmation_in_chat")
                             .put("note", "A card with Add and Cancel buttons is shown. Nothing is in the calendar yet.")
                     }
@@ -263,11 +566,77 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun scheduleReminder(args: JSONObject): JSONObject {
+        val c = ctx()
+        val text = args.optString("text").trim().take(200)
+        if (text.isEmpty()) return JSONObject().put("error", "text is missing")
+        val now = System.currentTimeMillis()
+        val at: Long = when {
+            args.has("in_minutes") && !args.isNull("in_minutes") -> {
+                val m = args.optLong("in_minutes", -1)
+                if (m < 1 || m > 60L * 24 * 366) return JSONObject().put("error", "in_minutes must be between 1 and 527040")
+                now + m * 60_000L
+            }
+            args.optString("at").isNotEmpty() ->
+                DeviceActions.parseStart(args.optString("at")) ?: return JSONObject().put("error", "at must be YYYY-MM-DDTHH:MM local time")
+            else -> return JSONObject().put("error", "give in_minutes or at")
+        }
+        if (at <= now + 5_000) return JSONObject().put("error", "that time is already in the past")
+        val item = ReminderStore.add(c, at, text)
+        val scheduled = try {
+            ReminderManager.schedule(c, item)
+        } catch (e: Exception) {
+            ReminderStore.remove(c, item.id)
+            return JSONObject().put("error", "Android would not schedule the reminder")
+        }
+        val whenText = SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date(at))
+        val notifOk = ReminderReceiver.canPostNotifications(c)
+        if (!notifOk) permissionRequests.trySend(PermissionRequest.Notifications)
+        when {
+            !scheduled.exact -> snack(c.getString(R.string.snack_reminder_inexact, whenText), SnackKind.Info, SnackAction.OpenExactAlarmSettings, c.getString(R.string.allow))
+            notifOk -> snack(c.getString(R.string.snack_reminder_set, whenText), SnackKind.Success)
+        }
+        return JSONObject().put("status", "reminder_scheduled")
+            .put("fires_at", SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(java.util.Date(at)))
+            .put("precision", if (scheduled.exact) "exact" else "approximate_may_be_a_few_minutes_late")
+            .put("notification_permission", if (notifOk) "granted" else "not_granted_yet_user_is_being_asked")
+    }
+
+    fun onNotificationPermissionResult(granted: Boolean) {
+        val c = ctx()
+        if (!granted) {
+            notificationTestPending = false
+            snack(c.getString(R.string.snack_notifications_blocked), SnackKind.Error, SnackAction.OpenNotificationSettings, c.getString(R.string.open_settings))
+            return
+        }
+        if (notificationTestPending) {
+            notificationTestPending = false
+            runNotificationTest()
+        } else {
+            snack(c.getString(R.string.snack_notifications_on), SnackKind.Success)
+        }
+    }
+
+    fun runNotificationTest() {
+        val c = ctx()
+        if (!ReminderReceiver.canPostNotifications(c)) {
+            notificationTestPending = true
+            permissionRequests.trySend(PermissionRequest.Notifications)
+            return
+        }
+        val r = ReminderScheduler.schedule(c)
+        if (r.needsExactAlarmSetup) snack(r.message, SnackKind.Info, SnackAction.OpenExactAlarmSettings, c.getString(R.string.allow))
+        else snack(r.message, SnackKind.Success)
+    }
+
+    // ---- calendar cards ----
+
     private fun setEventState(id: Long, state: EventState) {
         val i = messages.indexOfFirst { it.id == id }
         if (i >= 0) {
             val m = messages[i]
             m.event?.let { messages[i] = m.copy(event = it.copy(state = state)) }
+            commit()
         }
     }
 
@@ -286,6 +655,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 is DeviceActions.InsertResult.Added -> {
                     setEventState(id, EventState.ADDED)
                     postAgent(ctx().getString(R.string.event_added, ev.title, r.calendarName.ifEmpty { "calendar" }))
+                    snack(ctx().getString(R.string.snack_event_added), SnackKind.Success)
                 }
                 is DeviceActions.InsertResult.Failed -> {
                     setEventState(id, EventState.FAILED)
@@ -312,10 +682,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- voice notes ----
 
+    fun micDenied() = snack(ctx().getString(R.string.mic_denied), SnackKind.Error)
+
     fun startRecording(): Boolean {
         if (recording) return true
         if (!recorder.start()) {
-            postAgent(ctx().getString(R.string.record_failed))
+            snack(ctx().getString(R.string.record_failed), SnackKind.Error)
             return false
         }
         recording = true
@@ -335,11 +707,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         tickJob?.cancel()
         val r = recorder.stop()
         if (r == null) {
-            postAgent(ctx().getString(R.string.record_too_short))
+            snack(ctx().getString(R.string.record_too_short), SnackKind.Info)
             return
         }
-        messages += ChatMessage(ids.incrementAndGet(), "", fromUser = true, voice = VoiceNote(r.first.absolutePath, r.second))
-        postAgent(ctx().getString(R.string.voice_not_yet))
+        val msg = ChatMessage(ids.incrementAndGet(), "", fromUser = true, voice = VoiceNote(r.first.absolutePath, r.second))
+        add(msg)
+        if (hasKey) requestMediaSend(msg, voice = true) else postAgent(ctx().getString(R.string.media_needs_key_voice))
     }
 
     fun cancelRecording() {
@@ -353,7 +726,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun onAppStopped() {
         if (recording) {
             cancelRecording()
-            postAgent(ctx().getString(R.string.record_cancelled_background))
+            snack(ctx().getString(R.string.record_cancelled_background), SnackKind.Info)
         }
         stopPlayback()
     }
@@ -374,7 +747,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             player = p
             playingId = msg.id
         } catch (e: Exception) {
-            postAgent(ctx().getString(R.string.play_failed))
+            snack(ctx().getString(R.string.play_failed), SnackKind.Error)
         }
     }
 
@@ -400,52 +773,57 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun checkForUpdate(manual: Boolean) {
         if (update is UpdateUi.Checking || update is UpdateUi.Downloading) return
-        val ctx = getApplication<Application>()
+        val c = ctx()
         if (manual) update = UpdateUi.Checking
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { Updater.checkLatest(ctx) }
-            update = when (result) {
-                is UpdateCheck.Available -> UpdateUi.Available(result.info)
-                is UpdateCheck.UpToDate ->
-                    if (manual) UpdateUi.Note(ctx.getString(R.string.update_up_to_date, result.installed)) else UpdateUi.Hidden
-                is UpdateCheck.Failed ->
-                    if (manual) UpdateUi.Note(ctx.getString(R.string.update_failed, result.message)) else UpdateUi.Hidden
+            val result = withContext(Dispatchers.IO) { Updater.checkLatest(c) }
+            when (result) {
+                is UpdateCheck.Available -> update = UpdateUi.Available(result.info)
+                is UpdateCheck.UpToDate -> {
+                    update = UpdateUi.Hidden
+                    if (manual) snack(c.getString(R.string.update_up_to_date, result.installed), SnackKind.Success)
+                }
+                is UpdateCheck.Failed -> {
+                    update = UpdateUi.Hidden
+                    if (manual) snack(c.getString(R.string.update_failed, result.message), SnackKind.Error)
+                }
             }
         }
     }
 
     fun downloadUpdate(info: UpdateInfo) {
-        val ctx = getApplication<Application>()
+        val c = ctx()
         update = UpdateUi.Downloading(info, 0)
         viewModelScope.launch {
             try {
                 val apk = withContext(Dispatchers.IO) {
-                    Updater.download(ctx, info) { pct -> update = UpdateUi.Downloading(info, pct) }
+                    Updater.download(c, info) { pct -> update = UpdateUi.Downloading(info, pct) }
                 }
                 install(info, apk)
             } catch (e: Exception) {
-                update = UpdateUi.Note(ctx.getString(R.string.update_download_failed, e.message ?: e.javaClass.simpleName))
+                update = UpdateUi.Hidden
+                snack(c.getString(R.string.update_download_failed, e.message ?: e.javaClass.simpleName), SnackKind.Error)
             }
         }
     }
 
     fun install(info: UpdateInfo, apk: File) {
-        val ctx = getApplication<Application>()
-        if (!Updater.canInstall(ctx)) {
+        val c = ctx()
+        if (!Updater.canInstall(c)) {
             update = UpdateUi.NeedsPermission(info, apk)
             return
         }
-        update = if (Updater.launchInstaller(ctx, apk)) {
-            UpdateUi.ReadyToInstall(info, apk)
+        if (Updater.launchInstaller(c, apk)) {
+            update = UpdateUi.ReadyToInstall(info, apk)
         } else {
-            UpdateUi.Note(ctx.getString(R.string.update_install_failed))
+            update = UpdateUi.Hidden
+            snack(c.getString(R.string.update_install_failed), SnackKind.Error)
         }
     }
 
     fun openInstallSettings() {
-        val ctx = getApplication<Application>()
-        if (!Updater.openInstallPermissionSettings(ctx)) {
-            update = UpdateUi.Note(ctx.getString(R.string.update_settings_missing))
+        if (!Updater.openInstallPermissionSettings(ctx())) {
+            snack(ctx().getString(R.string.update_settings_missing), SnackKind.Error)
         }
     }
 

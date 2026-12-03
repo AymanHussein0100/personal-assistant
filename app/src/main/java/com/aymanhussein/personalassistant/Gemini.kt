@@ -17,8 +17,11 @@ import java.util.TimeZone
 sealed class GeminiResult {
     data class Text(val text: String) : GeminiResult()
     /** [message] is short, readable and safe to show in the chat. */
-    data class Failure(val message: String) : GeminiResult()
+    data class Failure(val message: String, val offline: Boolean = false) : GeminiResult()
 }
+
+/** Inline media for one request: [mime] and the file content as [base64]. */
+class MediaPart(val mime: String, val base64: String)
 
 /** One past chat turn, text only. role is "user" or "model". */
 data class Turn(val role: String, val text: String)
@@ -40,13 +43,14 @@ object GeminiClient {
 You are Personal Assistant, a small assistant inside an Android app on the user's phone.
 Language: answer in the language the user writes. If he writes Arabic (or Arabic in Latin letters), answer in casual Egyptian Arabic. Otherwise answer in English.
 Style: short, like a chat message. No headings, no long lists, no markdown.
-You can act only through your tools: set_alarm, open_app, create_calendar_event. Never say you did something unless a tool result confirms it.
+You can act only through your tools: set_alarm, set_reminder, open_app, create_calendar_event. Never say you did something unless a tool result confirms it.
 - set_alarm only opens the Clock app's alarm screen with the time filled in. The user must still tap save there. Say that.
 - create_calendar_event only prepares an event. A card appears in the chat and the user must tap Add. Say that. Do not say it was added.
+- set_reminder schedules a notification from this app at a time the user gives ("remind me in an hour"). Use it for reminders. Use set_alarm only when he asks for an alarm or wake-up.
 - open_app opens an installed app by name or package.
 If the user asks for something you have no tool for (sending messages, calls, browsing the web, reading screens, files, photos, other reminders), say plainly that you cannot do that yet. Do not pretend.
 If a needed detail is missing or unclear (such as the time), ask one short question instead of guessing.
-You cannot see images, voice notes or files in this version.
+The user may send a voice note (audio) or an image. Listen or look, then answer what it says or shows in his language. If a voice note asks for something a tool can do, call the tool. Briefly say what you understood when it is not obvious. You cannot read other file types.
 Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to resolve words like today, tomorrow and Friday. Pass times to tools in 24-hour format.
 """.trimIndent()
     }
@@ -69,6 +73,16 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
                 .put("type", "object")
                 .put("properties", JSONObject().put("app", str("App name or package name.")))
                 .put("required", JSONArray().put("app")))
+        val rem = JSONObject()
+            .put("name", "set_reminder")
+            .put("description", "Schedule a reminder notification from this app. Give either in_minutes or at.")
+            .put("parameters", JSONObject()
+                .put("type", "object")
+                .put("properties", JSONObject()
+                    .put("text", str("What to remind the user about, short."))
+                    .put("in_minutes", JSONObject().put("type", "integer").put("description", "Minutes from now."))
+                    .put("at", str("Local date and time as YYYY-MM-DDTHH:MM, if the user gave a clock time.")))
+                .put("required", JSONArray().put("text")))
         val cal = JSONObject()
             .put("name", "create_calendar_event")
             .put("description", "Prepare a calendar event. The user must tap Add on a card in the chat before anything is saved.")
@@ -79,7 +93,7 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
                     .put("start", str("Local start date and time as YYYY-MM-DDTHH:MM, for example 2026-12-05T15:00."))
                     .put("duration_minutes", JSONObject().put("type", "integer").put("description", "Length in minutes. Use 60 if not given.")))
                 .put("required", JSONArray().put("title").put("start")))
-        return JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(alarm).put(open).put(cal)))
+        return JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(alarm).put(rem).put(open).put(cal)))
     }
 
     /**
@@ -91,14 +105,31 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
         model: String,
         history: List<Turn>,
         userText: String,
+        media: List<MediaPart> = emptyList(),
         onTool: suspend (name: String, args: JSONObject) -> JSONObject
     ): GeminiResult {
         if (!Regex("[A-Za-z0-9._-]{2,60}").matches(model)) return GeminiResult.Failure("The model name in Settings is not valid.")
+        if (media.sumOf { it.base64.length.toLong() } > 18_000_000L) {
+            return GeminiResult.Failure("That is too big to send to Gemini (the limit is about 20 MB). Try a shorter voice note or a smaller image.")
+        }
         val contents = JSONArray()
+        // Roles should alternate and start with the user: merge neighbours, drop a leading model turn.
+        val turns = ArrayList<Turn>()
         for (t in history) {
+            if (turns.isEmpty() && t.role != "user") continue
+            if (turns.isNotEmpty() && turns.last().role == t.role) turns[turns.size - 1] = Turn(t.role, turns.last().text + "\n" + t.text)
+            else turns += t
+        }
+        if (turns.isNotEmpty() && turns.last().role == "user") turns.removeAt(turns.size - 1)
+        for (t in turns) {
             contents.put(JSONObject().put("role", t.role).put("parts", JSONArray().put(JSONObject().put("text", t.text))))
         }
-        contents.put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userText))))
+        val userParts = JSONArray()
+        for (m in media) {
+            userParts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", m.mime).put("data", m.base64)))
+        }
+        userParts.put(JSONObject().put("text", userText))
+        contents.put(JSONObject().put("role", "user").put("parts", userParts))
         val system = JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt())))
         return try {
             var rounds = 0
@@ -149,11 +180,11 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
         } catch (e: HttpFailure) {
             GeminiResult.Failure(e.message.orEmpty().replace(apiKey, "***"))
         } catch (e: UnknownHostException) {
-            GeminiResult.Failure("No internet connection, so I could not reach Gemini.")
+            GeminiResult.Failure("No internet connection, so I could not reach Gemini.", offline = true)
         } catch (e: SocketTimeoutException) {
             GeminiResult.Failure("Gemini took too long to answer. Try again in a moment.")
         } catch (e: IOException) {
-            GeminiResult.Failure("Network problem while talking to Gemini. Try again.")
+            GeminiResult.Failure("Network problem while talking to Gemini. Try again.", offline = true)
         } catch (e: Exception) {
             GeminiResult.Failure("Something went wrong talking to Gemini (${e.javaClass.simpleName}).")
         }
@@ -201,6 +232,7 @@ Current local date and time: ${fmt.format(now)} (timezone ${tz.id}). Use it to r
                 "Gemini rejected the API key. Check it in Settings."
             code == 401 || code == 403 ->
                 "Gemini refused the key or this model is not allowed for it (HTTP $code). Check the key and model in Settings."
+            code == 413 -> "That is too big for Gemini to take in one request. Try a shorter voice note or a smaller image."
             code == 404 -> "Gemini does not know the model \"$model\". Change the model name in Settings."
             code == 429 -> UsageStore.quotaMessage(body, model)
             code == 400 -> "Gemini could not handle that request" + if (detail.isNotEmpty()) ": $detail" else " (HTTP 400)."

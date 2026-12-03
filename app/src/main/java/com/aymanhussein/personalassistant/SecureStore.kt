@@ -71,6 +71,14 @@ object SecureStore {
         }
     }
 
+    /** Whether the user allowed voice notes and images to be sent to Gemini. Off until they say yes. */
+    fun mediaConsent(context: Context): Boolean =
+        context.getSharedPreferences(PLAIN_FILE, Context.MODE_PRIVATE).getBoolean("media_to_gemini", false)
+
+    fun setMediaConsent(context: Context, allowed: Boolean) {
+        context.getSharedPreferences(PLAIN_FILE, Context.MODE_PRIVATE).edit().putBoolean("media_to_gemini", allowed).apply()
+    }
+
     fun getModel(context: Context): String =
         context.getSharedPreferences(PLAIN_FILE, Context.MODE_PRIVATE).getString(KEY_MODEL, null)
             ?.takeIf { it.isNotBlank() } ?: DEFAULT_MODEL
