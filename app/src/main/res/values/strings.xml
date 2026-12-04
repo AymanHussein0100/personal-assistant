@@ -58,7 +58,11 @@
     <string name="record_too_short">That recording was too short, so I dropped it.</string>
     <string name="record_cancelled_background">I stopped the recording because the app went to the background.</string>
     <string name="record_cancel">Cancel recording</string>
-    <string name="recording_hint">Recording… tap send</string>
+    <string name="recording_hint">Slide left to cancel, up to lock</string>
+    <string name="recording_hint_cancel">Let go to delete</string>
+    <string name="recording_hint_locked">Locked. Tap send when done</string>
+    <string name="record_hold_hint">Hold the mic to record. Let go to send.</string>
+    <string name="record_deleted">Recording deleted.</string>
     <string name="play_failed">I could not play that voice note.</string>
     <string name="remove_attachment">Remove attachment</string>
     <string name="event_minutes">%1$d min</string>

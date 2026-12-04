@@ -120,6 +120,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var recordingMs by mutableStateOf(0L)
         private set
+    /** The finger is still on the mic button. */
+    var recordHolding by mutableStateOf(false)
+        private set
+    /** Slid up: recording goes on hands-free until he taps Send or the bin. */
+    var recordLocked by mutableStateOf(false)
+        private set
+    /** Slid far enough left that letting go deletes the recording. */
+    var recordWillCancel by mutableStateOf(false)
+        private set
     var playingId by mutableStateOf<Long?>(null)
         private set
 
@@ -1190,6 +1199,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         recording = true
         recordingMs = 0
+        recordHolding = false
+        recordLocked = false
+        recordWillCancel = false
         tickJob = viewModelScope.launch {
             while (isActive && recording) {
                 recordingMs = recorder.elapsedMs
@@ -1199,9 +1211,38 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    fun holdStarted() { if (recording) recordHolding = true }
+
+    fun setWillCancel(v: Boolean) { recordWillCancel = v }
+
+    fun lockRecording() {
+        if (!recording) return
+        recordLocked = true
+        recordHolding = false
+        recordWillCancel = false
+    }
+
+    /** The finger came up. Cancel if he slid to the bin, drop it if it was a tap, otherwise send. */
+    fun releaseHold(cancel: Boolean) {
+        if (!recording) return
+        val held = recorder.elapsedMs
+        if (cancel) {
+            cancelRecording()
+            snack(ctx().getString(R.string.record_deleted), SnackKind.Info)
+        } else if (held < 1000) {
+            cancelRecording()
+            snack(ctx().getString(R.string.record_hold_hint), SnackKind.Info)
+        } else stopRecordingAndSend()
+    }
+
+    fun micAllowed() = snack(ctx().getString(R.string.record_hold_hint), SnackKind.Info)
+
     fun stopRecordingAndSend() {
         if (!recording) return
         recording = false
+        recordHolding = false
+        recordLocked = false
+        recordWillCancel = false
         tickJob?.cancel()
         val r = recorder.stop()
         if (r == null) {
@@ -1216,6 +1257,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelRecording() {
         if (!recording) return
         recording = false
+        recordHolding = false
+        recordLocked = false
+        recordWillCancel = false
         tickJob?.cancel()
         recorder.cancel()
     }

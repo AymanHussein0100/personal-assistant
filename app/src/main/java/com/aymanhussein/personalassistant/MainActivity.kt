@@ -131,6 +131,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -299,7 +306,7 @@ private fun ChatScreen(chat: ChatViewModel) {
         if (uri != null) chat.pickAttachment(uri)
     }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) chat.startRecording() else chat.micDenied()
+        if (granted) chat.micAllowed() else chat.micDenied()
     }
     var eventForPermission by remember { mutableStateOf<Long?>(null) }
     val calendarPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -493,8 +500,9 @@ private fun ChatScreen(chat: ChatViewModel) {
                 chat,
                 onPickFile = { filePicker.launch(arrayOf("*/*")) },
                 onMic = {
-                    if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) chat.startRecording()
-                    else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    val ok = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    if (!ok) micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    ok
                 }
             )
         }
@@ -922,12 +930,13 @@ private fun RoundActionButton(icon: ImageVector, description: String, onClick: (
 
 /** The round button on the right of the composer. It morphs between the mic and the send arrow. */
 @Composable
-private fun SendMicButton(send: Boolean, description: String, onClick: () -> Unit) {
+private fun SendMicButton(send: Boolean, holding: Boolean, description: String, gesture: Modifier, onClick: (() -> Unit)?) {
     val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
+    val pressedByTap by source.collectIsPressedAsState()
+    val pressed = pressedByTap || holding
     val reduce = LocalReduceMotion.current
     val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.9f else 1f,
+        targetValue = if (holding && !reduce) 1.35f else if (pressed) 0.9f else 1f,
         animationSpec = if (reduce) tween(0) else spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium),
         label = "sendPress"
     )
@@ -935,10 +944,11 @@ private fun SendMicButton(send: Boolean, description: String, onClick: () -> Uni
     Box(
         modifier = Modifier
             .size(48.dp)
+            .then(gesture)
             .scale(pressScale)
             .clip(CircleShape)
             .background(if (pressed) Palette.AccentSoft else Palette.Accent)
-            .clickable(interactionSource = source, indication = null, onClick = onClick),
+            .then(if (onClick != null) Modifier.clickable(interactionSource = source, indication = null, onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center
     ) {
         AnimatedContent(
@@ -960,7 +970,7 @@ private fun SendMicButton(send: Boolean, description: String, onClick: () -> Uni
 }
 
 @Composable
-private fun InputBar(chat: ChatViewModel, onPickFile: () -> Unit, onMic: () -> Unit) {
+private fun InputBar(chat: ChatViewModel, onPickFile: () -> Unit, onMic: () -> Boolean) {
     var input by rememberSaveable { mutableStateOf("") }
     val canSend = input.isNotBlank() || chat.pendingAttachment != null
     fun submit() {
@@ -969,7 +979,48 @@ private fun InputBar(chat: ChatViewModel, onPickFile: () -> Unit, onMic: () -> U
             input = ""
         }
     }
-    val sendMode = chat.recording || canSend
+    val sendMode = chat.recordLocked || canSend
+    val haptic = LocalHapticFeedback.current
+    // Press and hold to record, slide left to delete, slide up to lock. Only when there is nothing typed to send.
+    val holdGesture = if (!canSend && !chat.recordLocked) Modifier.pointerInput(Unit) {
+        val cancelPx = 80.dp.toPx()
+        val lockPx = 70.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            if (!onMic() || !chat.startRecording()) {
+                waitForUpOrCancellation()
+                return@awaitEachGesture
+            }
+            chat.holdStarted()
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            var armed = false
+            var locked = false
+            var done = false
+            try {
+                while (true) {
+                    val ch = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                    if (ch.changedToUp() || !ch.pressed) break
+                    val dx = ch.position.x - down.position.x
+                    val dy = ch.position.y - down.position.y
+                    if (dy < -lockPx && -dy > -dx) { locked = true; break }
+                    val now = dx < -cancelPx
+                    if (now != armed) {
+                        armed = now
+                        chat.setWillCancel(now)
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                }
+                done = true
+            } finally {
+                // Gesture torn down without a clean end: never leave the mic open.
+                if (!done) chat.cancelRecording()
+            }
+            if (locked) {
+                chat.lockRecording()
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            } else chat.releaseHold(armed)
+        }
+    } else Modifier
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1015,13 +1066,13 @@ private fun InputBar(chat: ChatViewModel, onPickFile: () -> Unit, onMic: () -> U
             }
             SendMicButton(
                 send = sendMode,
+                holding = chat.recordHolding,
                 description = stringResource(if (sendMode) R.string.send else R.string.record),
-                onClick = {
-                    when {
-                        chat.recording -> chat.stopRecordingAndSend()
-                        canSend -> submit()
-                        else -> onMic()
-                    }
+                gesture = holdGesture,
+                onClick = when {
+                    chat.recordLocked -> ({ chat.stopRecordingAndSend() })
+                    canSend -> ({ submit() })
+                    else -> null
                 }
             )
         }
@@ -1030,24 +1081,44 @@ private fun InputBar(chat: ChatViewModel, onPickFile: () -> Unit, onMic: () -> U
 
 @Composable
 private fun RecordingPill(chat: ChatViewModel, modifier: Modifier) {
+    val reduce = LocalReduceMotion.current
     val transition = rememberInfiniteTransition(label = "rec")
-    val a by transition.animateFloat(
+    val pulse by transition.animateFloat(
         initialValue = 0.3f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "recdot"
     )
+    val a = if (reduce) 1f else pulse
+    val armed = chat.recordWillCancel
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(28.dp))
-            .background(Palette.Surface)
+            .background(if (armed) Palette.Danger.copy(alpha = 0.18f) else Palette.Surface)
             .padding(horizontal = Space.half, vertical = Space.half),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = { chat.cancelRecording() }) {
-            Icon(AppIcons.Delete, contentDescription = stringResource(R.string.record_cancel), tint = Palette.Danger)
+        if (chat.recordLocked) {
+            IconButton(onClick = { chat.cancelRecording() }) {
+                Icon(AppIcons.Delete, contentDescription = stringResource(R.string.record_cancel), tint = Palette.Danger)
+            }
+        } else {
+            Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                Icon(AppIcons.Delete, contentDescription = null, tint = Palette.Danger, modifier = Modifier.size(if (armed) 30.dp else 24.dp))
+            }
         }
         Box(modifier = Modifier.size(10.dp).alpha(a).clip(CircleShape).background(Palette.Danger))
         Text(clockText(chat.recordingMs), color = Palette.Text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = Space.x1))
-        Text(stringResource(R.string.recording_hint), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = Space.x2))
+        Text(
+            stringResource(
+                when {
+                    chat.recordLocked -> R.string.recording_hint_locked
+                    armed -> R.string.recording_hint_cancel
+                    else -> R.string.recording_hint
+                }
+            ),
+            color = if (armed) Palette.Danger else Palette.TextSecondary,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(start = Space.x2).weight(1f)
+        )
     }
 }
 
