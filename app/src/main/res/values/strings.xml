@@ -36,11 +36,19 @@
     <string name="update_install_failed">Android could not open the installer for the downloaded file.</string>
     <string name="update_settings_missing">This phone has no screen for install permission. Open Settings, search for Install unknown apps, and allow Personal Assistant.</string>
 
-    <string name="chat_welcome">Hi, I am your Personal Assistant. Add a Gemini API key in Settings (menu, top right) to turn my brain on. Until then I only handle alarm requests, like: wake me at 7 am, or نبهني الساعة ٧ الصبح.</string>
+    <string name="chat_welcome">Hi, I am your Personal Assistant. I work without internet: reminders, alarms, timers, lists, notes and the discharge countdown. Say help to see how. A Gemini key in Settings is optional and only used for what I cannot do myself.</string>
     <string name="header_status_ai">v%1$s · AI on</string>
     <string name="header_status_no_ai">v%1$s · no AI key yet</string>
     <string name="menu_settings">Settings</string>
-    <string name="no_brain">My assistant brain is not connected yet, so I cannot understand that. Add a Gemini API key in Settings to turn it on. For now I only handle alarm requests, like: wake me at 7 am.</string>
+    <string name="no_key_unknown">I did not understand that as one of my commands, and there is no Gemini key to ask. Say help to see what I do without internet, or add a key in Settings.</string>
+    <string name="no_key_unknown_ar">مفهمتش الطلب ده كأمر من أوامري، ومفيش مفتاح Gemini أسأله. قول "help" تشوف أنا بعمل إيه من غير نت، أو ضيف مفتاح من الإعدادات.</string>
+    <string name="offline_unknown">I did not understand that as one of my commands, and there is no internet to ask Gemini. Say help to see what I do offline.</string>
+    <string name="offline_unknown_ar">مفهمتش الطلب ده كأمر من أوامري، ومفيش نت أسأل Gemini. قول "help" تشوف أنا بعمل إيه أوفلاين.</string>
+    <string name="widget_name">Discharge countdown</string>
+    <string name="widget_description">Days left until the end of service, worked out on the phone.</string>
+    <string name="widget_label">days to discharge</string>
+    <string name="widget_detail">%1$d weeks %2$d days · %3$d x 14 + %4$d</string>
+    <string name="no_brain">I did not understand that as one of my commands. Say help to see what I do without internet. To ask me anything else, add a Gemini API key in Settings.</string>
     <string name="ai_down_local_alarm">I can still do alarms without it.</string>
     <string name="media_not_yet">Got it. Understanding images and files comes next. Nothing was sent anywhere.</string>
     <string name="voice_not_yet">Voice note saved in this chat only. Nothing was sent anywhere. Understanding voice comes next.</string>
@@ -108,9 +116,12 @@
     <string name="menu_clear_chat">Clear chat</string>
 
     <string name="empty_title">Your assistant is ready</string>
-    <string name="empty_body_ai">Ask me anything, or start with one of these.</string>
-    <string name="empty_body_no_ai">Add a Gemini API key in Settings to chat with me. Until then I can still set alarms.</string>
+    <string name="empty_body_ai">I work offline first. Try one of these, or say help.</string>
+    <string name="empty_body_no_ai">Say help to see what I do without internet. A Gemini API key in Settings is optional.</string>
     <string name="empty_add_key">Add API key</string>
+    <string name="suggest_countdown">How many days until discharge?</string>
+    <string name="suggest_list">Add milk to the list</string>
+    <string name="suggest_timer">Timer 10 minutes</string>
     <string name="suggest_alarm">Wake me at 7:00 am</string>
     <string name="suggest_reminder">Remind me to call mom in 30 minutes</string>
     <string name="suggest_open">What is on my calendar today?</string>
@@ -293,8 +304,8 @@
     <string name="drawer_hint">Long-press a chat to rename or delete it.</string>
     <string name="menu_about">About</string>
     <string name="about_version">Version %1$s</string>
-    <string name="about_body">Your own assistant: chats, reminders, calendar and phone actions, answered by Gemini.</string>
-    <string name="about_data">Chats, your profile and settings stay on this phone. A message goes to Google\'s Gemini API only when you send it. A short profile card (never the full profile) goes only if you turn that on in Settings, and screen text only when you approve that read.</string>
+    <string name="about_body">Your own assistant. It works offline by default: reminders, alarms, timers, lists, notes and the discharge countdown. Gemini is only asked for what it cannot do itself, and only with a key and internet.</string>
+    <string name="about_data">Chats, lists, notes, reminders, your profile and settings stay on this phone. A message goes to Google\'s Gemini API only when the offline commands do not understand it and you have a key and internet. A short profile card (never the full profile) goes only if you turn that on in Settings, and screen text only when you approve that read.</string>
     <string name="about_repo">Repository</string>
     <string name="about_close">Close</string>
     <string name="settings_app_title">App</string>

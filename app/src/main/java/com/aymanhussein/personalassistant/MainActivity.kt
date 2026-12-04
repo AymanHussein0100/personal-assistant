@@ -547,7 +547,7 @@ private fun EmptyState(chat: ChatViewModel) {
             color = Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(Space.x3))
-        val suggestions = if (chat.hasKey) listOf(R.string.suggest_alarm, R.string.suggest_reminder, R.string.suggest_open) else listOf(R.string.suggest_alarm)
+        val suggestions = listOf(R.string.suggest_reminder, R.string.suggest_countdown, R.string.suggest_list, R.string.suggest_timer) + if (chat.hasKey) listOf(R.string.suggest_open) else emptyList()
         suggestions.forEach { res ->
             val text = stringResource(res)
             Surface(

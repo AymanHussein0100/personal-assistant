@@ -17,8 +17,10 @@ class ReminderReceiver : BroadcastReceiver() {
         if (intent.action == ACTION_REMINDER) {
             val id = intent.getLongExtra(EXTRA_ID, 0L)
             val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
+            val fired = ReminderStore.get(context, id)
             ReminderStore.remove(context, id)
             post(context, id, text, late = false)
+            if (fired != null) ReminderManager.rollForward(context, fired)
             return
         }
         if (intent.action != ACTION_FIRE) return

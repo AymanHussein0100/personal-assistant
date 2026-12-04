@@ -669,10 +669,47 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Offline first. The rule parser gets every message; only what it cannot read goes to Gemini, and only
+     * when there is a key and a connection. Otherwise the reply says plainly why nothing smarter ran.
+     */
     private fun respond(text: String) {
         withThinking(null) { onText ->
-            if (SecureStore.hasKey(ctx())) aiReply(text, emptyList(), text, onText) else localReply(text, aiDown = null) to false
+            val c = ctx()
+            val ar = Nlu.hasArabic(text)
+            val cmd = Nlu.parse(text)
+            when {
+                cmd != null -> runOffline(cmd, ar) to false
+                !SecureStore.hasKey(c) -> c.getString(if (ar) R.string.no_key_unknown_ar else R.string.no_key_unknown) to false
+                !Offline.isOnline(c) -> c.getString(if (ar) R.string.offline_unknown_ar else R.string.offline_unknown) to false
+                else -> aiReply(text, emptyList(), text, onText)
+            }
         }
+    }
+
+    /** Runs one offline command and carries out what Android needs from the chat: Clock intent, permission asks. */
+    private fun runOffline(cmd: Local, ar: Boolean): String {
+        val c = ctx()
+        val r = try {
+            Offline.handle(c, cmd, ar)
+        } catch (e: Exception) {
+            return c.getString(R.string.generic_error)
+        }
+        var text = r.text
+        r.intent?.let {
+            try {
+                launch(it)
+            } catch (e: ActivityNotFoundException) {
+                text = c.getString(R.string.alarm_no_clock)
+            } catch (e: SecurityException) {
+                text = c.getString(R.string.alarm_blocked)
+            }
+        }
+        if (r.askNotifications) permissionRequests.trySend(PermissionRequest.Notifications)
+        r.approximateAt?.let {
+            snack(c.getString(R.string.snack_reminder_inexact, it), SnackKind.Info, SnackAction.OpenExactAlarmSettings, c.getString(R.string.allow))
+        } ?: r.snack?.let { snack(it, SnackKind.Success) }
+        return text
     }
 
     /**
@@ -761,27 +798,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Offline rules. With [aiDown] set, the AI was tried and failed, and that reason is shown. */
+    /** Used when Gemini is not available for a message the rule parser did not understand. */
     private fun localReply(text: String, aiDown: String?): String {
         val c = ctx()
-        return when (val cmd = CommandParser.parse(text)) {
-            is Command.SetAlarm -> {
-                val label = CommandParser.format12h(cmd.hour, cmd.minute)
-                try {
-                    launch(DeviceActions.alarmIntent(c, cmd.hour, cmd.minute, null))
-                    snack(c.getString(R.string.snack_alarm_opened, label), SnackKind.Success)
-                    val note = if (cmd.guessedPeriod) " " + c.getString(R.string.alarm_guess_note) else ""
-                    val prefix = if (aiDown != null) aiDown + "\n\n" + c.getString(R.string.ai_down_local_alarm) + " " else ""
-                    prefix + c.getString(R.string.alarm_opened, label) + note
-                } catch (e: ActivityNotFoundException) {
-                    c.getString(R.string.alarm_no_clock)
-                } catch (e: SecurityException) {
-                    c.getString(R.string.alarm_blocked)
-                }
-            }
-            Command.AlarmWithoutTime -> aiDown ?: c.getString(R.string.alarm_need_time)
-            Command.Unknown -> aiDown ?: c.getString(R.string.no_brain)
-        }
+        val cmd = Nlu.parse(text)
+        if (cmd != null) return (if (aiDown != null) aiDown + "\n\n" else "") + runOffline(cmd, Nlu.hasArabic(text))
+        return aiDown ?: c.getString(R.string.no_key_unknown)
     }
 
     // ---- sending voice notes and images to Gemini (with the user's say-so) ----
