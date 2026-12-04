@@ -6,7 +6,7 @@ package com.aymanhussein.personalassistant
  *
  * The rules file is split into sections. The core sections always go; a tool's section goes only when that
  * tool is plausibly in play, either because his words point at it or because the model already called it in
- * this turn. The profile is a short card, and only when he turned sending on.
+ * this turn. The profile is a short card only, and only when he turned sending on. The full profile never goes.
  */
 object PromptPlan {
 
@@ -35,12 +35,6 @@ object PromptPlan {
         "my ", " me ", "me,", "i'm", "i am", "remind", "calendar", "schedule", "plan", "planning", "book ",
         "tomorrow", "tonight", "weekend", "day off", "ليا", "عني", "عندي", "معايا", "نبهني", "فكرني", "مواعيد",
         "ميعادي", "بكرة", "النهاردة", "النهارده", "خطة", "خطط", "يومي", "شغلي", "أنا", "انا "
-    )
-
-    /** Words that ask for the whole profile back, not a card. */
-    private val FULL_PROFILE_WORDS = listOf(
-        "profile", "بروفايل", "اللي كتبته", "اللي كتبت", "what do you know about me", "بتعرف عني",
-        "بتعرف عني ايه", "بتعرف عني إيه", "remember about me", "ملفي"
     )
 
     /** Rough token count: English and Arabic both land near four characters per token. */
@@ -83,12 +77,9 @@ object PromptPlan {
     /** True when the message is the kind where who he is changes the answer. */
     fun needsProfile(text: String): Boolean = hits(text, PROFILE_WORDS)
 
-    /** True when he is asking what the app knows about him. */
-    fun wantsFullProfile(text: String): Boolean = hits(text, FULL_PROFILE_WORDS)
-
     /**
      * The instruction block for one message.
-     * [profileCard] is the short card, [fullProfile] the whole thing (used only when he asks),
+     * [profileCard] is the short card; the full profile never goes into a prompt, whatever he types.
      * [conversationSummary] a few lines about older turns, [toolsInPlay] tools already called this turn.
      */
     fun compose(
@@ -96,7 +87,6 @@ object PromptPlan {
         message: String,
         toolsInPlay: Set<String> = emptySet(),
         profileCard: String = "",
-        fullProfile: String = "",
         conversationSummary: String = "",
         media: Boolean = false
     ): String {
@@ -104,7 +94,7 @@ object PromptPlan {
         val tools = toolsFor(message) + toolsInPlay
         val sb = StringBuilder()
         if (preamble.isNotBlank()) sb.append(preamble).append("\n")
-        val about = if (fullProfile.isNotBlank() && wantsFullProfile(message)) fullProfile else profileCard
+        val about = profileCard
         if (about.isNotBlank()) sb.append("\n").append(about).append("\n")
         if (conversationSummary.isNotBlank()) {
             sb.append("\n## Earlier in this chat\n").append(conversationSummary).append("\n")

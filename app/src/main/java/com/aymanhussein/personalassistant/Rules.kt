@@ -55,13 +55,11 @@ object Rules {
         val sending = SecureStore.profileSend(context)
         val profile = if (sending) ProfileStore.load(context) else Profile()
         val card = if (sending) ProfileStore.card(profile) else ""
-        val full = if (sending) ProfileStore.block(profile) else ""
         return PromptPlan.compose(
             markdown = filled(context),
             message = message,
             toolsInPlay = toolsInPlay,
             profileCard = card,
-            fullProfile = full,
             conversationSummary = summary,
             media = media
         )

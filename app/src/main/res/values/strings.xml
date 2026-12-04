@@ -239,7 +239,7 @@
     <!-- v0.7: local profile -->
     <string name="profile_title">Profile</string>
     <string name="profile_link_help">What the assistant knows about you. Stored on this phone only.</string>
-    <string name="profile_help">This goes into the assistant\'s instructions with every message, so it knows who it is talking to. It is stored on this phone in the app\'s own storage, and it is sent only to Google\'s Gemini API inside the normal request, the same place your messages go. Leave anything blank if you do not want to share it.</string>
+    <string name="profile_help">This is stored on this phone in the app\'s own storage. Only if you turn on "Send a short profile card" in Settings, a card of at most 300 characters (name, work, usual day, how you like to be spoken to) goes to Google\'s Gemini API with each message. Everything else here stays on this phone.</string>
     <string name="profile_examples">Helpful things to write: that you study or work and where, that you are usually up late, that you prefer short answers in Egyptian Arabic, that it can set reminders without asking, or a name or a detail you keep having to repeat.</string>
     <string name="profile_name">Your name</string>
     <string name="profile_name_hint">What should I call you?</string>
@@ -259,7 +259,7 @@
     <string name="profile_clear_body">This deletes everything you wrote here from this phone. The assistant goes back to knowing nothing about you.</string>
     <string name="profile_saved">Profile saved. I will use it from now on.</string>
     <string name="profile_cleared">Profile cleared.</string>
-    <string name="profile_summary_title">What I will read</string>
+    <string name="profile_summary_title">Saved on this phone</string>
     <!-- v0.8: streaming and notifications -->
     <string name="notify_channel">Assistant</string>
     <string name="notify_channel_description">A reply that arrived while you were away, and a card that is waiting for your answer. Separate from reminders.</string>
@@ -294,7 +294,7 @@
     <string name="menu_about">About</string>
     <string name="about_version">Version %1$s</string>
     <string name="about_body">Your own assistant: chats, reminders, calendar and phone actions, answered by Gemini.</string>
-    <string name="about_data">Chats, your profile and settings stay on this phone. A message goes to Google\'s Gemini API only when you send it. A short profile card goes only if you turn that on in Settings, and a screen only when you approve that read.</string>
+    <string name="about_data">Chats, your profile and settings stay on this phone. A message goes to Google\'s Gemini API only when you send it. A short profile card (never the full profile) goes only if you turn that on in Settings, and screen text only when you approve that read.</string>
     <string name="about_repo">Repository</string>
     <string name="about_close">Close</string>
     <string name="settings_app_title">App</string>
@@ -307,9 +307,9 @@
     <!-- v1.0: privacy switches and per-read screen consent -->
     <string name="settings_privacy_title">Privacy</string>
     <string name="settings_profile_send_title">Send a short profile card</string>
-    <string name="settings_profile_send_help">Off: nothing about you goes to Gemini. On: a few lines (name, work, how you like to be spoken to) go only with messages that need them, like reminders and plans. The full profile only when you ask for it.</string>
+    <string name="settings_profile_send_help">Off: your saved Profile stays on this phone. Your chat messages and anything you approve (photos, voice notes, screen text) still go to Gemini. On: a short card (name, work, usual day, how you like to be spoken to, at most 300 characters) goes with every message. The rest of the Profile never leaves this phone.</string>
     <string name="screen_send_title">Send the %1$s screen to Gemini?</string>
-    <string name="screen_send_body">The assistant read this text. It goes to Google\'s Gemini API only if you tap Send. It stays on the phone if you tap Keep local.</string>
+    <string name="screen_send_body">The assistant read this text. Everything shown below, scroll to see it all, goes to Google\'s Gemini API only if you tap Send. It stays on the phone if you tap Keep local.</string>
     <string name="screen_send_yes">Send</string>
     <string name="screen_send_no">Keep local</string>
 </resources>

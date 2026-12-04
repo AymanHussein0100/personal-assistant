@@ -50,7 +50,6 @@ class PromptBudgetTest {
             markdown = filled(),
             message = message,
             profileCard = if (profileOn) ProfileStore.card(profile) else "",
-            fullProfile = if (profileOn) ProfileStore.block(profile) else "",
             conversationSummary = summary
         )
         return instructions + "\n\n" + recent.joinToString("\n") { it.text }
@@ -94,12 +93,19 @@ class PromptBudgetTest {
         assertTrue(prompt.contains("About him, short:"))
     }
 
-    @Test fun theFullProfileOnlyGoesWhenHeAsksForIt() {
-        val ordinary = newPrompt("فكرني أشتري حاجة بكرة", history(), profileOn = true)
-        assertTrue(ordinary.contains("About him, short:"))
-        assertFalse(ordinary.contains("## About him"))
-        val asked = newPrompt("إيه اللي في البروفايل بتاعي؟", history(), profileOn = true)
-        assertTrue(asked.contains("## About him"))
+    @Test fun theFullProfileNeverGoesEvenWhenHeAsksForIt() {
+        for (msg in listOf("فكرني أشتري حاجة بكرة", "إيه اللي في البروفايل بتاعي؟", "what do you know about me, show my profile")) {
+            val p = newPrompt(msg, history(), profileOn = true)
+            assertTrue(p.contains("About him, short:"))
+            assertFalse(p.contains("## About him"))
+            assertFalse(p.contains("Handle without asking"))
+            assertFalse(p.contains("Remember:"))
+        }
+    }
+
+    @Test fun profileOffSendsNoProfileText() {
+        val p = newPrompt("what is in my profile", history(), profileOn = false)
+        assertFalse(p.contains("About him"))
     }
 
     @Test fun oldTurnsCollapseIntoAShortSummary() {

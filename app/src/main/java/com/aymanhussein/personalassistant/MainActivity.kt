@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -332,7 +333,9 @@ private fun ChatScreen(chat: ChatViewModel) {
                 Column {
                     Text(stringResource(R.string.screen_send_body), color = Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(Space.x1))
-                    Text(pending.preview, color = Palette.Text, style = MaterialTheme.typography.bodySmall)
+                    Box(Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                        Text(pending.preview, color = Palette.Text, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             },
             confirmButton = {

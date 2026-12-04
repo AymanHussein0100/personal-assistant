@@ -945,12 +945,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 .put("app", snap.appLabel)
                 .put("note", "The chat already asks the user to allow that app. Do not claim you read anything.")
         }
-        val full = snap.asModelText()
+        // What the dialog shows is exactly what is sent: one string, no cut.
+        val shown = snap.asModelText()
         // Per read: the text only goes back to the model if he says so here.
         val allow = withTimeoutOrNull(90_000) {
             val answer = CompletableDeferred<Boolean>()
             screenAnswer = answer
-            screenPending = ScreenConsent(snap.appLabel, full.replace(Regex("\\s+"), " ").trim().take(160))
+            screenPending = ScreenConsent(snap.appLabel, shown)
             answer.await()
         } ?: false
         if (!allow) {
@@ -965,7 +966,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             .put("package", snap.packageName)
             .put("truncated", snap.truncated)
             .put("read_only_note", "You can only read this. You cannot tap, type or scroll.")
-            .put("screen", full)
+            .put("screen", shown)
     }
 
     /** Opens an app and says what happened in the user's own words, never a generic failure. */
