@@ -18,7 +18,9 @@ data class OfflineResult(
     val askNotifications: Boolean = false,
     /** Set to the time text when Android would only allow an approximate reminder. */
     val approximateAt: String? = null,
-    val snack: String? = null
+    val snack: String? = null,
+    /** True when the command was only a guess (like "open X" for an app that is not there), so Gemini may still try. */
+    val fallThrough: Boolean = false
 )
 
 /**
@@ -47,6 +49,11 @@ object Offline {
             "- add task call dad, show tasks\n" +
             "- note: the code is 4411, search notes for code\n" +
             "- show reminders, cancel reminder 2\n" +
+            "- remind me 15 minutes before 9 pm every Saturday Kingshot event\n" +
+            "- spent 50 transport, expenses today, expenses this month\n" +
+            "- 12 * 5 + 3, 15% of 200, convert 5 km to miles, 100 usd to egp (set usd rate 50.5 first)\n" +
+            "- flashlight on, silent mode, brightness 50, open WhatsApp\n" +
+            "- create routine game mode: open Wild Rift, silent mode (then just say: game mode)\n" +
             "Anything else goes to Gemini, only if you added a key and have internet.",
         "بشتغل من غير نت. جرب:\n" +
             "- فكرني بعد ساعة أكلم ماما\n" +
@@ -58,6 +65,11 @@ object Offline {
             "- ضيف مهمة أكلم بابا، مهامي\n" +
             "- اكتب ملاحظة: كود الباب 4411، دور في النوتس عن كود\n" +
             "- اعرض التذكيرات، الغي التذكير 2\n" +
+            "- فكرني قبل 15 دقيقة من الساعة 9 بالليل كل سبت ايفنت Kingshot\n" +
+            "- صرفت 50 مواصلات، مصاريف النهاردة، مصاريف الشهر\n" +
+            "- 12 * 5 + 3، 15% من 200، حول 5 كم لميل، 100 دولار لجنيه (اظبط سعر usd 50.5 الأول)\n" +
+            "- شغل الكشاف، صامت، سطوع 50، افتح واتساب\n" +
+            "- اعمل روتين game mode: افتح Wild Rift، صامت (وبعدها قول: game mode)\n" +
             "أي حاجة تانية بتروح لـGemini، بس لو ضفت مفتاح وفيه نت."
     )
 
@@ -132,6 +144,225 @@ object Offline {
         Local.NoteShow -> noteShow(c, ar)
         is Local.NoteDelete -> noteDelete(c, cmd, ar)
         Local.Help -> OfflineResult(helpText(ar))
+        is ExpenseAdd -> expenseAdd(c, cmd, ar, now)
+        is ExpenseReport -> expenseReport(c, cmd, ar, now)
+        ExpenseUndo -> expenseUndo(c, ar)
+        is Calc -> calc(cmd, ar)
+        is Convert -> convert(c, cmd, ar)
+        is SetRate -> setRate(c, cmd, ar, now.timeInMillis)
+        ShowRates -> showRates(c, ar)
+        is Torch -> torch(c, cmd, ar)
+        is Brightness -> brightness(c, cmd, ar)
+        is Dnd -> dnd(c, cmd, ar)
+        is Panel -> panel(cmd, ar)
+        is OpenApp -> openApp(c, cmd, ar)
+        is RoutineDefine -> routineDefine(c, cmd, ar)
+        is RoutineRun -> routineRun(c, cmd, ar, now)
+        RoutineList -> routineList(c, ar)
+        is RoutineDelete -> routineDelete(c, cmd, ar)
+    }
+
+    // ---- expenses ----
+
+    private fun money(v: Double) = Nlu2.Eval.format(Math.round(v * 100) / 100.0)
+
+    private fun expenseAdd(c: Context, cmd: ExpenseAdd, ar: Boolean, now: Calendar): OfflineResult {
+        val book = OfflineStore.expenses(c)
+        val e = book.add(cmd.amount, cmd.category, cmd.note, now.timeInMillis)
+        OfflineStore.saveExpenses(c, book)
+        val today = book.report(Nlu2.periodStart("today", now)).total
+        val what = (e.category + if (e.note.isNotBlank()) " " + e.note else "").trim()
+        return OfflineResult(t(ar, "Logged ${money(e.amount)} EGP, $what.\nToday so far: ${money(today)} EGP.", "سجلت ${money(e.amount)} جنيه، $what.\nمصاريف النهاردة لحد دلوقتي: ${money(today)} جنيه."))
+    }
+
+    private fun expenseReport(c: Context, cmd: ExpenseReport, ar: Boolean, now: Calendar): OfflineResult {
+        val book = OfflineStore.expenses(c)
+        val r = book.report(Nlu2.periodStart(cmd.period, now))
+        val label = when (cmd.period) {
+            "month" -> t(ar, "This month", "الشهر ده")
+            "week" -> t(ar, "This week", "الأسبوع ده")
+            else -> t(ar, "Today", "النهاردة")
+        }
+        if (r.count == 0) return OfflineResult(t(ar, "$label: nothing logged. Try: spent 50 transport.", "$label: مفيش مصاريف متسجلة. جرب: صرفت 50 مواصلات."))
+        val lines = r.byCategory.joinToString("\n") { "- ${it.first}: ${money(it.second)}" }
+        val month = if (cmd.period != "month") "\n" + t(ar, "This month: ", "الشهر ده: ") + money(book.report(Nlu2.periodStart("month", now)).total) + " EGP" else ""
+        return OfflineResult(t(ar, "$label: ${money(r.total)} EGP in ${r.count} entries.\n$lines$month", "$label: ${money(r.total)} جنيه في ${r.count} مصروف.\n$lines$month"))
+    }
+
+    private fun expenseUndo(c: Context, ar: Boolean): OfflineResult {
+        val book = OfflineStore.expenses(c)
+        val e = book.undo() ?: return OfflineResult(t(ar, "No expenses to remove.", "مفيش مصاريف تتمسح."))
+        OfflineStore.saveExpenses(c, book)
+        return OfflineResult(t(ar, "Removed ${money(e.amount)} EGP, ${e.category}.", "مسحت ${money(e.amount)} جنيه، ${e.category}."))
+    }
+
+    // ---- calculator, units, currency ----
+
+    private fun calc(cmd: Calc, ar: Boolean): OfflineResult {
+        val v = Nlu2.Eval.eval(cmd.expr) ?: return OfflineResult(t(ar, "I could not work that out. Try: 12 * 5 + 3.", "مقدرتش أحسبها. جرب: 12 * 5 + 3."))
+        return OfflineResult("${cmd.expr.replace("*", " x ").replace(Regex("\\s+"), " ").trim()} = ${Nlu2.Eval.format(Math.round(v * 1e6) / 1e6)}")
+    }
+
+    private fun convert(c: Context, cmd: Convert, ar: Boolean): OfflineResult {
+        val rates = RateStore.all(c)
+        val a = Nlu2.units[cmd.from]!!
+        val b = Nlu2.units[cmd.to]!!
+        if (a.dim != b.dim) return OfflineResult(t(ar, "I cannot convert ${cmd.from} to ${cmd.to}, they measure different things.", "مينفعش أحول ${cmd.from} لـ${cmd.to}، دول حاجتين مختلفين."))
+        if (a.dim == "money") {
+            val missing = listOf(cmd.from, cmd.to).filter { it != "egp" && rates[it] == null }
+            if (missing.isNotEmpty()) {
+                val code = missing.first()
+                return OfflineResult(t(ar, "I have no saved rate for ${code.uppercase()}. Tell me one, like: set $code rate 50.5 (pounds per 1 ${code.uppercase()}).", "معنديش سعر محفوظ لـ${code.uppercase()}. قولي سعره، زي: اظبط سعر $code 50.5 (بالجنيه لكل 1 ${code.uppercase()})."))
+            }
+        }
+        val out = Nlu2.doConvert(cmd.value, cmd.from, cmd.to, rates.mapValues { it.value.egp }) ?: return OfflineResult(t(ar, "I could not convert that.", "مقدرتش أحول ده."))
+        val line = "${Nlu2.Eval.format(cmd.value)} ${cmd.from.uppercase()} = ${Nlu2.Eval.format(Math.round(out * 10000) / 10000.0)} ${cmd.to.uppercase()}"
+        if (a.dim != "money") return OfflineResult(line)
+        val used = listOf(cmd.from, cmd.to).filter { it != "egp" }.joinToString(", ") { code ->
+            val r = rates[code]!!
+            "1 ${code.uppercase()} = ${Nlu2.Eval.format(r.egp)} EGP (${SimpleDateFormat("d MMM", Locale.US).format(Date(r.at))})"
+        }
+        return OfflineResult(line + "\n" + t(ar, "Saved rate: $used. Change it with: set usd rate 50.5", "السعر المحفوظ: $used. غيره بـ: اظبط سعر usd 50.5"))
+    }
+
+    private fun setRate(c: Context, cmd: SetRate, ar: Boolean, now: Long): OfflineResult {
+        RateStore.set(c, cmd.code, cmd.rate, now)
+        return OfflineResult(t(ar, "Saved: 1 ${cmd.code.uppercase()} = ${Nlu2.Eval.format(cmd.rate)} EGP. I will use it until you change it.", "حفظت: 1 ${cmd.code.uppercase()} = ${Nlu2.Eval.format(cmd.rate)} جنيه. هستخدمه لحد ما تغيره."))
+    }
+
+    private fun showRates(c: Context, ar: Boolean): OfflineResult {
+        val r = RateStore.all(c)
+        if (r.isEmpty()) return OfflineResult(t(ar, "No rates saved yet. Say: set usd rate 50.5", "مفيش أسعار محفوظة. قول: اظبط سعر usd 50.5"))
+        return OfflineResult(t(ar, "Saved rates (EGP per 1):\n", "الأسعار المحفوظة (جنيه لكل 1):\n") + r.entries.joinToString("\n") { "${it.key.uppercase()}: ${Nlu2.Eval.format(it.value.egp)} (${SimpleDateFormat("d MMM yyyy", Locale.US).format(Date(it.value.at))})" })
+    }
+
+    // ---- quick settings: only what Android allows, and what is missing is said plainly ----
+
+    private fun torch(c: Context, cmd: Torch, ar: Boolean): OfflineResult {
+        return try {
+            val cm = c.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+            val id = cm.cameraIdList.firstOrNull {
+                cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return OfflineResult(t(ar, "This phone has no flashlight I can reach.", "التليفون ده مفيهوش فلاش أقدر أوصله."))
+            cm.setTorchMode(id, cmd.on)
+            OfflineResult(if (cmd.on) t(ar, "Flashlight on.", "الكشاف اشتغل.") else t(ar, "Flashlight off.", "الكشاف اتقفل."))
+        } catch (e: Exception) {
+            OfflineResult(t(ar, "Android would not let me switch the flashlight (${e.javaClass.simpleName}).", "أندرويد مرضيش يشغل الكشاف."))
+        }
+    }
+
+    private fun brightness(c: Context, cmd: Brightness, ar: Boolean): OfflineResult {
+        if (!android.provider.Settings.System.canWrite(c)) {
+            val i = Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS, android.net.Uri.parse("package:" + c.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return OfflineResult(
+                t(ar, "Changing brightness needs the \"Modify system settings\" permission, and Android only lets you grant it yourself. Opening that screen now: switch it on for this app, then ask again.", "تغيير السطوع محتاج إذن \"تعديل إعدادات النظام\"، وأندرويد بيخليك إنت بس تديه. بفتحلك الشاشة دلوقتي: فعله للتطبيق وبعدين اطلب تاني."),
+                intent = i
+            )
+        }
+        return try {
+            val r = c.contentResolver
+            android.provider.Settings.System.putInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+            android.provider.Settings.System.putInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS, (cmd.percent * 255 / 100).coerceIn(1, 255))
+            OfflineResult(t(ar, "Brightness set to ${cmd.percent}%.", "السطوع بقى ${cmd.percent}%."))
+        } catch (e: Exception) {
+            OfflineResult(t(ar, "Android would not change the brightness.", "أندرويد مرضيش يغير السطوع."))
+        }
+    }
+
+    private fun dnd(c: Context, cmd: Dnd, ar: Boolean): OfflineResult {
+        val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        if (!nm.isNotificationPolicyAccessGranted) {
+            val i = Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return OfflineResult(
+                t(ar, "Silent mode needs \"Do Not Disturb access\" for this app, and Android only lets you grant it yourself. Opening that screen now: switch it on for Personal Assistant, then ask again.", "الصامت محتاج إذن \"الوصول لعدم الإزعاج\" للتطبيق، وأندرويد بيخليك إنت بس تديه. بفتحلك الشاشة: فعله للتطبيق وبعدين اطلب تاني."),
+                intent = i
+            )
+        }
+        nm.setInterruptionFilter(if (cmd.on) android.app.NotificationManager.INTERRUPTION_FILTER_ALARMS else android.app.NotificationManager.INTERRUPTION_FILTER_ALL)
+        return OfflineResult(
+            if (cmd.on) t(ar, "Silent on. Only alarms can make a sound.", "الصامت اشتغل. المنبهات بس هترن.")
+            else t(ar, "Sound is back on.", "الصوت رجع.")
+        )
+    }
+
+    private fun panel(cmd: Panel, ar: Boolean): OfflineResult {
+        val i = if (cmd.kind == "wifi") {
+            if (android.os.Build.VERSION.SDK_INT >= 29) Intent(android.provider.Settings.Panel.ACTION_INTERNET_CONNECTIVITY) else Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
+        } else Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return OfflineResult(
+            t(ar, "Android does not let apps switch Wi-Fi or Bluetooth on or off. Opening the screen where you can.", "أندرويد مبيخليش التطبيقات تشغل أو تقفل الواي فاي أو البلوتوث. بفتحلك الشاشة اللي تقدر منها."),
+            intent = i
+        )
+    }
+
+    // ---- opening apps and routines ----
+
+    private val appAliases = mapOf(
+        "واتساب" to "whatsapp", "واتس اب" to "whatsapp", "واتس" to "whatsapp", "يوتيوب" to "youtube", "فيسبوك" to "facebook",
+        "فيس بوك" to "facebook", "انستجرام" to "instagram", "انستا" to "instagram", "تيك توك" to "tiktok", "تليجرام" to "telegram",
+        "ماسنجر" to "messenger", "كروم" to "chrome", "جوجل" to "google", "جيميل" to "gmail", "خرايط" to "maps", "الخرايط" to "maps",
+        "كاميرا" to "camera", "الكاميرا" to "camera", "الساعه" to "clock", "الاعدادات" to "settings", "اعدادات" to "settings",
+        "الصور" to "photos", "المعرض" to "gallery", "الاله الحاسبه" to "calculator", "الحاسبه" to "calculator", "فودافون" to "vodafone",
+        "سبوتيفاي" to "spotify", "نتفلكس" to "netflix", "تويتر" to "twitter", "ديسكورد" to "discord", "ستيم" to "steam"
+    )
+
+    private fun openApp(c: Context, cmd: OpenApp, ar: Boolean): OfflineResult {
+        val key = CommandParser.normalize(cmd.query).trim()
+        val query = appAliases[key] ?: appAliases.entries.firstOrNull { key == it.key.let { k -> CommandParser.normalize(k) } }?.value ?: cmd.query
+        return when (val r = DeviceActions.resolveApp(c, query)) {
+            is DeviceActions.AppOpen.Ready -> OfflineResult(t(ar, "Opening ${r.label}.", "بفتح ${r.label}."), intent = r.intent, snack = c.getString(R.string.snack_app_opened, r.label))
+            is DeviceActions.AppOpen.Ambiguous -> OfflineResult(t(ar, "Which one: ${r.labels.joinToString(", ")}?", "أنهي واحد: ${r.labels.joinToString("، ")}؟"))
+            is DeviceActions.AppOpen.NotVisible -> OfflineResult(t(ar, c.getString(R.string.app_not_visible, r.query), "مش شايف تطبيق اسمه \"${r.query}\" على التليفون ده. يا إما مش متسطب يا إما أندرويد مخبيه عني."), fallThrough = true)
+            is DeviceActions.AppOpen.NoLauncher -> OfflineResult(t(ar, c.getString(R.string.app_no_launcher, r.label), "${r.label} متسطب بس مفيهوش شاشة أقدر أفتحها."))
+        }
+    }
+
+    private fun routineDefine(c: Context, cmd: RoutineDefine, ar: Boolean): OfflineResult {
+        val bad = cmd.steps.filter { step ->
+            val p = Nlu.parse(step)
+            p == null || p is RoutineRun || p is RoutineDefine
+        }
+        if (bad.isNotEmpty()) return OfflineResult(
+            t(ar, "I did not save \"${cmd.name}\". I do not understand these steps: ${bad.joinToString(", ")}. Steps are normal commands, like: open Wild Rift, silent mode, flashlight on.", "مسجلتش \"${cmd.name}\". مفهمتش الخطوات دي: ${bad.joinToString("، ")}. الخطوات أوامر عادية زي: افتح Wild Rift، صامت، شغل الكشاف.")
+        )
+        val all = RoutineStore.all(c)
+        all[cmd.name] = cmd.steps
+        RoutineStore.save(c, all)
+        return OfflineResult(t(ar, "Saved routine \"${cmd.name}\":\n", "حفظت الروتين \"${cmd.name}\":\n") + cmd.steps.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n") + "\n" + t(ar, "Run it by saying: ${cmd.name}", "شغله بإنك تقول: ${cmd.name}"))
+    }
+
+    private fun routineRun(c: Context, cmd: RoutineRun, ar: Boolean, now: Calendar): OfflineResult {
+        val steps = RoutineStore.all(c)[cmd.name] ?: return OfflineResult(t(ar, "No routine called \"${cmd.name}\".", "مفيش روتين اسمه \"${cmd.name}\"."))
+        val lines = ArrayList<String>()
+        var intent: Intent? = null
+        var opened = 0
+        var notif = false
+        var snack: String? = null
+        for (step in steps) {
+            val p = Nlu.parse(step, now)
+            if (p == null || p is RoutineRun || p is RoutineDefine) { lines += t(ar, "Skipped: $step", "عديت: $step"); continue }
+            val r = handle(c, p, ar, now)
+            lines += r.text
+            r.intent?.let { intent = it; opened++ }
+            notif = notif || r.askNotifications
+            snack = r.snack ?: snack
+        }
+        if (opened > 1) lines += t(ar, "Android lets me open one screen at a time, so I opened the last one.", "أندرويد بيخليني أفتح شاشة واحدة بس، فتحت آخر واحدة.")
+        return OfflineResult(t(ar, "Routine \"${cmd.name}\":\n", "الروتين \"${cmd.name}\":\n") + lines.joinToString("\n"), intent = intent, askNotifications = notif, snack = snack)
+    }
+
+    private fun routineList(c: Context, ar: Boolean): OfflineResult {
+        val all = RoutineStore.all(c)
+        if (all.isEmpty()) return OfflineResult(t(ar, "No routines yet. Try: create routine game mode: open Wild Rift, silent mode", "مفيش روتينات لسه. جرب: اعمل روتين game mode: افتح Wild Rift، صامت"))
+        return OfflineResult(all.entries.joinToString("\n\n") { "${it.key}:\n" + it.value.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n") })
+    }
+
+    private fun routineDelete(c: Context, cmd: RoutineDelete, ar: Boolean): OfflineResult {
+        val all = RoutineStore.all(c)
+        if (all.remove(cmd.name) == null) return OfflineResult(t(ar, "No routine called \"${cmd.name}\".", "مفيش روتين اسمه \"${cmd.name}\"."))
+        RoutineStore.save(c, all)
+        return OfflineResult(t(ar, "Deleted routine \"${cmd.name}\".", "مسحت الروتين \"${cmd.name}\"."))
     }
 
     // ---- alarms and reminders ----
@@ -169,6 +400,7 @@ object Offline {
         val whenT = whenText(r.at, now, ar)
         val rep = if (r.repeat.isNotEmpty()) " (" + repeatText(r.repeat, ar) + ")" else ""
         val sb = StringBuilder(t(ar, "Reminder set for $whenT$rep: ${r.text}", "ظبطت التذكير $whenT$rep: ${r.text}"))
+        if (r.lead > 0) sb.append("\n").append(t(ar, "That is ${r.lead} minutes before the event.", "ده قبل الميعاد بـ${r.lead} دقيقة."))
         if (r.guessed) sb.append("\n").append(t(ar, "No am/pm given, so I picked the next time that hour comes around.", "مقلتش ص ولا م، فاخترت أقرب ميعاد."))
         if (!sched.exact) sb.append("\n").append(t(ar, c.getString(R.string.reminder_exact_missing, whenT), "أندرويد مش مسمحلي بميعاد دقيق، فممكن يتأخر كام دقيقة. فعّل \"المنبهات والتذكيرات\" للتطبيق من إعدادات أندرويد."))
         if (!notifOk) sb.append("\n").append(t(ar, c.getString(R.string.reminder_notifications_missing), "الإشعارات مقفولة للتطبيق، فالتذكير هيتضبط بس مش هيظهر حاجة. أندرويد هيسألك دلوقتي."))

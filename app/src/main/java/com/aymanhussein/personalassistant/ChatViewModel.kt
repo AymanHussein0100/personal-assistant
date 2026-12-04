@@ -677,9 +677,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         withThinking(null) { onText ->
             val c = ctx()
             val ar = Nlu.hasArabic(text)
-            val cmd = Nlu.parse(text)
+            val cmd = Nlu.parse(text, routineNames = RoutineStore.all(c).keys)
             when {
-                cmd != null -> runOffline(cmd, ar) to false
+                cmd != null -> runOffline(cmd, ar, aiOk = SecureStore.hasKey(c) && Offline.isOnline(c)).let { (reply, tryAi) ->
+                    if (tryAi) aiReply(text, emptyList(), text, onText) else reply to false
+                }
                 !SecureStore.hasKey(c) -> c.getString(if (ar) R.string.no_key_unknown_ar else R.string.no_key_unknown) to false
                 !Offline.isOnline(c) -> c.getString(if (ar) R.string.offline_unknown_ar else R.string.offline_unknown) to false
                 else -> aiReply(text, emptyList(), text, onText)
@@ -688,13 +690,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Runs one offline command and carries out what Android needs from the chat: Clock intent, permission asks. */
-    private fun runOffline(cmd: Local, ar: Boolean): String {
+    private fun runOffline(cmd: Local, ar: Boolean, aiOk: Boolean = false): Pair<String, Boolean> {
         val c = ctx()
         val r = try {
             Offline.handle(c, cmd, ar)
         } catch (e: Exception) {
-            return c.getString(R.string.generic_error)
+            return c.getString(R.string.generic_error) to false
         }
+        // A guess like "open X" for an app that is not there is handed to Gemini when it can answer.
+        if (r.fallThrough && aiOk) return "" to true
         var text = r.text
         r.intent?.let {
             try {
@@ -709,7 +713,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         r.approximateAt?.let {
             snack(c.getString(R.string.snack_reminder_inexact, it), SnackKind.Info, SnackAction.OpenExactAlarmSettings, c.getString(R.string.allow))
         } ?: r.snack?.let { snack(it, SnackKind.Success) }
-        return text
+        return text to false
     }
 
     /**
@@ -801,8 +805,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Used when Gemini is not available for a message the rule parser did not understand. */
     private fun localReply(text: String, aiDown: String?): String {
         val c = ctx()
-        val cmd = Nlu.parse(text)
-        if (cmd != null) return (if (aiDown != null) aiDown + "\n\n" else "") + runOffline(cmd, Nlu.hasArabic(text))
+        val cmd = Nlu.parse(text, routineNames = RoutineStore.all(c).keys)
+        if (cmd != null) return (if (aiDown != null) aiDown + "\n\n" else "") + runOffline(cmd, Nlu.hasArabic(text)).first
         return aiDown ?: c.getString(R.string.no_key_unknown)
     }
 

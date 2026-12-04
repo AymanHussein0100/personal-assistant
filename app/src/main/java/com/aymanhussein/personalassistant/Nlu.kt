@@ -13,7 +13,7 @@ sealed class Local {
     object AlarmNoTime : Local()
 
     /** [repeat] is "" for once, "daily", "weekly:<Calendar day>" or "every:<minutes>". */
-    data class Remind(val text: String, val at: Long, val repeat: String, val guessed: Boolean) : Local()
+    data class Remind(val text: String, val at: Long, val repeat: String, val guessed: Boolean, val lead: Int = 0) : Local()
     data class RemindNoTime(val text: String) : Local()
     object ListReminders : Local()
     data class CancelReminder(val number: Int?, val all: Boolean) : Local()
@@ -39,15 +39,22 @@ sealed class Local {
     object Help : Local()
 }
 
-/** Text kept in two forms of the same length, so a match found in one can be cut out of the other. */
+/**
+ * The same text in three forms of equal length, so a match found in one can be cut out of all of them:
+ * [text] keeps the spelling and capital letters he typed, [fold] is lowercased for matching, and [norm]
+ * also folds alef, yeh and ta-marbuta spellings together.
+ */
 class Span(raw: String) {
-    var fold: String = Nlu.fold(raw)
+    var text: String = Nlu.fold(raw)
+        private set
+    var fold: String = text.lowercase()
         private set
     var norm: String = Nlu.mapNorm(fold)
         private set
 
     fun take(re: Regex): MatchResult? {
         val m = re.find(norm) ?: return null
+        text = text.removeRange(m.range)
         fold = fold.removeRange(m.range)
         norm = norm.removeRange(m.range)
         return m
@@ -59,6 +66,7 @@ class Span(raw: String) {
         val m = re.find(norm.substring(pos)) ?: return null
         if (m.range.first != 0) return null
         val r = pos until pos + m.value.length
+        text = text.removeRange(r)
         fold = fold.removeRange(r)
         norm = norm.removeRange(r)
         return m
@@ -69,19 +77,18 @@ class Span(raw: String) {
     /** The original-spelling text of a group inside a match found on [norm]. */
     fun slice(m: MatchResult, group: Int): String {
         val r = m.groups[group]?.range ?: return ""
-        return fold.substring(r.first, r.last + 1).trim()
+        return text.substring(r.first, r.last + 1).trim()
     }
 }
 
 object Nlu {
-    /** Lowercase, ASCII digits, no diacritics. Alef and ta-marbuta spellings are kept. */
+    /** ASCII digits and plain punctuation, nothing removed, so positions stay aligned with what he typed. */
     fun fold(input: String): String {
         val sb = StringBuilder()
-        for (ch in input.lowercase()) {
+        for (ch in input.trim()) {
             when {
                 ch in '\u0660'..'\u0669' -> sb.append('0' + (ch - '\u0660'))
                 ch in '\u06F0'..'\u06F9' -> sb.append('0' + (ch - '\u06F0'))
-                ch in '\u064B'..'\u0652' || ch == '\u0640' -> Unit
                 ch == '\u060C' || ch == '\u061F' || ch == '\u061B' -> sb.append(' ')
                 ch == '\u2019' || ch == '\u2018' -> sb.append('\'')
                 else -> sb.append(ch)
@@ -89,6 +96,9 @@ object Nlu {
         }
         return sb.toString()
     }
+
+    /** For text that is shown back: no diacritics, no tatweel. */
+    fun plain(s: String): String = s.filter { it !in '\u064B'..'\u0652' && it != '\u0640' }
 
     /** Same length as [folded]: one spelling for alef, yeh and ta-marbuta. */
     fun mapNorm(folded: String): String {
@@ -213,10 +223,12 @@ object Nlu {
         else if (s.takeAt(pos, quarterRe) != null) minute = 15
         else if (s.takeAt(pos, toQuarterRe) != null) { minute = 45; hour = (hour + 23) % 24 }
         if (hour > 23 || minute > 59) return null
-        // The period word right after the number first, then anywhere in the sentence.
+        // The period word can be inside the match ("9 pm"), right after it, or anywhere in the sentence.
         var period: Boolean? = null
-        if (s.takeAt(pos, rx("^\\s*(?:$pmWords)$W1")) != null) period = true
-        else if (s.takeAt(pos, rx("^\\s*(?:$amWords)$W1")) != null) period = false
+        if (rx("(?:$pmWords)$").containsMatchIn(m.value.trim())) period = true
+        else if (rx("(?:$amWords)$").containsMatchIn(m.value.trim())) period = false
+        if (period == null && s.takeAt(pos, rx("^\\s*(?:$pmWords)$W1")) != null) period = true
+        else if (period == null && s.takeAt(pos, rx("^\\s*(?:$amWords)$W1")) != null) period = false
         if (period == null) {
             if (s.take(rx("$W0(?:$pmLong)$W1")) != null) period = true
             else if (s.take(rx("$W0(?:$amLong)$W1")) != null) period = false
@@ -332,8 +344,9 @@ object Nlu {
     private fun clean(text: String): String =
         text.trim().trim('.', ',', '!', '?', '-', ':', ';', '"', '\'').trim()
 
-    fun parse(input: String, now: Calendar = Calendar.getInstance()): Local? {
-        if (input.isBlank()) return null
+    fun parse(raw: String, now: Calendar = Calendar.getInstance(), routineNames: Collection<String> = emptyList()): Local? {
+        if (raw.isBlank()) return null
+        val input = raw.trim()
         val s0 = Span(input)
         val n = s0.norm.trim()
 
@@ -343,10 +356,17 @@ object Nlu {
         stopwatch(s0)?.let { return it }
         timer(Span(input))?.let { return it }
         countdown(Span(input), now)?.let { return it }
+        Nlu2.expense(Span(input))?.let { return it }
+        Nlu2.routines(Span(input), routineNames)?.let { return it }
         reminder(Span(input), now)?.let { return it }
         notes(Span(input))?.let { return it }
         lists(Span(input))?.let { return it }
-        return alarm(input, now)
+        Nlu2.rates(Span(input))?.let { return it }
+        Nlu2.quick(Span(input))?.let { return it }
+        Nlu2.convert(Span(input))?.let { return it }
+        Nlu2.calc(Span(input))?.let { return it }
+        alarm(input, now)?.let { return it }
+        return Nlu2.open(Span(input))
     }
 
     private fun stopwatch(s: Span): Local? {
@@ -401,8 +421,11 @@ object Nlu {
             return Local.CancelReminder(it.groupValues[1].toInt(), false)
         }
 
+        val eventPhrase = Nlu2.isEventPhrase(s)
         if (s.take(remindWords) == null) return null
 
+        var lead = Nlu2.takeLead(s) ?: 0
+        if (lead == 0 && eventPhrase) lead = 15
         val repeat = takeRepeat(s)
         var secs: Int? = null
         var clock: Clock? = null
@@ -419,8 +442,8 @@ object Nlu {
         }
         // leftover words that belong to the time phrase, not the message
         s.take(rx("^\\s*(?:to|that|about|اني|اني|ان|انو|اعمل|علشان|عشان)$W1"))
-        var text = s.fold
-        text = text.replace(Regex("\\s+"), " ")
+        var text = s.text
+        text = plain(text).replace(Regex("\\s+"), " ")
         text = Regex("^\\s*(?:to|that|about|please|me|اني|ان|انو)\\s+", RegexOption.IGNORE_CASE).replace(text.trim(), "")
         text = Regex("\\s+(?:please|plz|لو سمحت)\\s*$", RegexOption.IGNORE_CASE).replace(text, "")
         text = Regex("^\\s*(?:at|on|in|for|الساعه|الساعة|يوم|بعد)\\s+", RegexOption.IGNORE_CASE).replace(text, "")
@@ -428,6 +451,22 @@ object Nlu {
         text = clean(text)
 
         val ms = now.timeInMillis
+        val leadMs = lead * 60_000L
+        if (lead > 0 && clock != null && (repeat == null || !repeat.startsWith("every:"))) {
+            val label = text.ifEmpty { "Event" }
+            if (repeat != null) {
+                val rule = if (repeat == "weekly:") {
+                    "weekly:" + if (day != null) ((now.get(Calendar.DAY_OF_WEEK) - 1 + day) % 7 + 1) else now.get(Calendar.DAY_OF_WEEK)
+                } else repeat
+                var ev = firstWithRepeat(rule, clock, now)
+                var guard = 0
+                while (ev - leadMs <= ms + 5_000 && guard++ < 10) ev = RepeatRule.next(ev, rule, ev)
+                return Local.Remind(label, ev - leadMs, rule, clock.guessed, lead)
+            }
+            var ev = nextClockTime(clock, now, day)
+            if (ev - leadMs <= ms + 5_000) ev += if (day == null) 86_400_000L else 7 * 86_400_000L
+            return Local.Remind(label, ev - leadMs, "", clock.guessed && day == null, lead)
+        }
         return when {
             repeat != null && repeat.startsWith("every:") -> {
                 val mins = repeat.removePrefix("every:").toInt()

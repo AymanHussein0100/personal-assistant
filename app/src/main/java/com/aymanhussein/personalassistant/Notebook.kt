@@ -225,6 +225,103 @@ object OfflineStore {
     @Synchronized fun saveLists(c: Context, b: ListBook) = p(c).edit().putString("lists", b.toJson()).apply()
     @Synchronized fun notes(c: Context) = NoteBook.fromJson(p(c).getString("notes", null))
     @Synchronized fun saveNotes(c: Context, b: NoteBook) = p(c).edit().putString("notes", b.toJson()).apply()
+    @Synchronized fun expenses(c: Context) = ExpenseBook.fromJson(p(c).getString("expenses", null))
+    @Synchronized fun saveExpenses(c: Context, b: ExpenseBook) = p(c).edit().putString("expenses", b.toJson()).apply()
     @Synchronized fun stopwatch(c: Context) = StopwatchState.fromJson(p(c).getString("stopwatch", null))
     @Synchronized fun saveStopwatch(c: Context, s: StopwatchState) = p(c).edit().putString("stopwatch", s.toJson()).apply()
+}
+
+data class Expense(val id: Int, val amount: Double, val category: String, val note: String, val at: Long)
+
+/** The expense log. Amounts are in Egyptian pounds, the only currency it tracks. */
+class ExpenseBook(val items: MutableList<Expense> = ArrayList(), var nextId: Int = 1) {
+    fun add(amount: Double, category: String, note: String, at: Long): Expense {
+        val e = Expense(nextId++, amount, category.ifBlank { "other" }, note, at)
+        items += e
+        return e
+    }
+
+    fun undo(): Expense? = items.maxByOrNull { it.id }?.also { items.remove(it) }
+
+    data class Report(val total: Double, val count: Int, val byCategory: List<Pair<String, Double>>)
+
+    fun report(since: Long): Report {
+        val pick = items.filter { it.at >= since }
+        val by = pick.groupBy { CommandParser.normalize(it.category) }
+            .map { (_, v) -> v.first().category to v.sumOf { it.amount } }
+            .sortedByDescending { it.second }
+        return Report(pick.sumOf { it.amount }, pick.size, by)
+    }
+
+    fun toJson(): String {
+        val a = JSONArray()
+        items.forEach { a.put(JSONObject().put("id", it.id).put("a", it.amount).put("c", it.category).put("n", it.note).put("t", it.at)) }
+        return JSONObject().put("next", nextId).put("items", a).toString()
+    }
+
+    companion object {
+        fun fromJson(raw: String?): ExpenseBook {
+            if (raw.isNullOrBlank()) return ExpenseBook()
+            return try {
+                val o = JSONObject(raw)
+                val a = o.getJSONArray("items")
+                val l = ArrayList<Expense>()
+                for (i in 0 until a.length()) {
+                    val e = a.getJSONObject(i)
+                    l += Expense(e.getInt("id"), e.getDouble("a"), e.getString("c"), e.optString("n"), e.getLong("t"))
+                }
+                ExpenseBook(l, o.optInt("next", (l.maxOfOrNull { it.id } ?: 0) + 1))
+            } catch (e: Exception) {
+                ExpenseBook()
+            }
+        }
+    }
+}
+
+/** Routines are named lists of plain commands. Running one runs each step through the same parser. */
+object RoutineStore {
+    private fun p(c: Context) = c.getSharedPreferences("offline", Context.MODE_PRIVATE)
+
+    @Synchronized fun all(c: Context): LinkedHashMap<String, List<String>> {
+        val out = LinkedHashMap<String, List<String>>()
+        try {
+            val o = JSONObject(p(c).getString("routines", "{}") ?: "{}")
+            for (k in o.keys()) {
+                val a = o.getJSONArray(k)
+                out[k] = (0 until a.length()).map { a.getString(it) }
+            }
+        } catch (e: Exception) {
+        }
+        return out
+    }
+
+    @Synchronized fun save(c: Context, map: Map<String, List<String>>) {
+        val o = JSONObject()
+        map.forEach { (k, v) -> o.put(k, JSONArray(v)) }
+        p(c).edit().putString("routines", o.toString()).apply()
+    }
+}
+
+/** Saved exchange rates, in Egyptian pounds per one unit of the currency, with the day each was saved. */
+object RateStore {
+    data class Rate(val egp: Double, val at: Long)
+
+    private fun p(c: Context) = c.getSharedPreferences("offline", Context.MODE_PRIVATE)
+
+    @Synchronized fun all(c: Context): Map<String, Rate> {
+        val out = LinkedHashMap<String, Rate>()
+        try {
+            val o = JSONObject(p(c).getString("rates", "{}") ?: "{}")
+            for (k in o.keys()) out[k] = Rate(o.getJSONObject(k).getDouble("r"), o.getJSONObject(k).optLong("t"))
+        } catch (e: Exception) {
+        }
+        return out
+    }
+
+    @Synchronized fun set(c: Context, code: String, rate: Double, at: Long) {
+        val m = LinkedHashMap(all(c)); m[code] = Rate(rate, at)
+        val o = JSONObject()
+        m.forEach { (k, v) -> o.put(k, JSONObject().put("r", v.egp).put("t", v.at)) }
+        p(c).edit().putString("rates", o.toString()).apply()
+    }
 }
