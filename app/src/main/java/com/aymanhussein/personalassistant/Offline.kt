@@ -51,6 +51,7 @@ object Offline {
             "- show reminders, cancel reminder 2\n" +
             "- remind me 15 minutes before 9 pm every Saturday Kingshot event\n" +
             "- spent 50 transport, expenses today, expenses this month\n" +
+            "- got paid 5000 salary, I have 3000, balance (also: the Budget, Tasks and Lists screens in the menu)\n" +
             "- 12 * 5 + 3, 15% of 200, convert 5 km to miles, 100 usd to egp (set usd rate 50.5 first)\n" +
             "- flashlight on, silent mode, brightness 50, open WhatsApp\n" +
             "- create routine game mode: open Wild Rift, silent mode (then just say: game mode)\n" +
@@ -144,6 +145,9 @@ object Offline {
         Local.NoteShow -> noteShow(c, ar)
         is Local.NoteDelete -> noteDelete(c, cmd, ar)
         Local.Help -> OfflineResult(helpText(ar))
+        is IncomeAdd -> incomeAdd(c, cmd, ar, now)
+        is SetBalance -> setBalance(c, cmd, ar)
+        ShowBalance -> showBalance(c, ar, now)
         is ExpenseAdd -> expenseAdd(c, cmd, ar, now)
         is ExpenseReport -> expenseReport(c, cmd, ar, now)
         ExpenseUndo -> expenseUndo(c, ar)
@@ -166,13 +170,41 @@ object Offline {
 
     private fun money(v: Double) = Nlu2.Eval.format(Math.round(v * 100) / 100.0)
 
+    private fun incomeAdd(c: Context, cmd: IncomeAdd, ar: Boolean, now: Calendar): OfflineResult {
+        val book = OfflineStore.expenses(c)
+        val e = book.addIncome(cmd.amount, cmd.source, now.timeInMillis)
+        OfflineStore.saveExpenses(c, book)
+        return OfflineResult(t(ar, "Logged income ${money(e.amount)} EGP (${e.category}).\nBalance: ${money(book.balance())} EGP.", "سجلت دخل ${money(e.amount)} جنيه (${e.category}).\nالرصيد: ${money(book.balance())} جنيه."))
+    }
+
+    private fun setBalance(c: Context, cmd: SetBalance, ar: Boolean): OfflineResult {
+        val book = OfflineStore.expenses(c)
+        book.setBalance(cmd.amount)
+        OfflineStore.saveExpenses(c, book)
+        return OfflineResult(t(ar, "Balance set to ${money(cmd.amount)} EGP. Income and spending now move it.", "ظبطت الرصيد ${money(cmd.amount)} جنيه. الدخل والمصاريف هتغيّره."))
+    }
+
+    private fun showBalance(c: Context, ar: Boolean, now: Calendar): OfflineResult {
+        val book = OfflineStore.expenses(c)
+        if (!book.hasBudget() && book.items.isEmpty()) return OfflineResult(t(ar, "No budget yet. Try: I have 3000, got paid 5000 salary, spent 50 transport. The Budget screen is in the menu.", "لسه مفيش ميزانية. جرب: معايا 3000، قبضت 5000 مرتب، صرفت 50 مواصلات. شاشة الميزانية في القايمة."))
+        val since = Nlu2.periodStart("month", now)
+        val r = book.report(since)
+        val lines = r.byCategory.take(5).joinToString("\n") { "- ${it.first}: ${money(it.second)}" }
+        val head = if (book.hasBudget()) t(ar, "Balance: ${money(book.balance())} EGP\n", "الرصيد: ${money(book.balance())} جنيه\n") else ""
+        return OfflineResult(
+            head + t(ar, "This month: received ${money(book.income(since))}, spent ${money(r.total)} EGP", "الشهر ده: قبضت ${money(book.income(since))}، صرفت ${money(r.total)} جنيه") +
+                (if (lines.isNotEmpty()) "\n$lines" else "")
+        )
+    }
+
     private fun expenseAdd(c: Context, cmd: ExpenseAdd, ar: Boolean, now: Calendar): OfflineResult {
         val book = OfflineStore.expenses(c)
         val e = book.add(cmd.amount, cmd.category, cmd.note, now.timeInMillis)
         OfflineStore.saveExpenses(c, book)
         val today = book.report(Nlu2.periodStart("today", now)).total
         val what = (e.category + if (e.note.isNotBlank()) " " + e.note else "").trim()
-        return OfflineResult(t(ar, "Logged ${money(e.amount)} EGP, $what.\nToday so far: ${money(today)} EGP.", "سجلت ${money(e.amount)} جنيه، $what.\nمصاريف النهاردة لحد دلوقتي: ${money(today)} جنيه."))
+        val bal = if (book.hasBudget()) t(ar, "\nBalance: ${money(book.balance())} EGP.", "\nالرصيد: ${money(book.balance())} جنيه.") else ""
+        return OfflineResult(t(ar, "Logged ${money(e.amount)} EGP, $what.\nToday so far: ${money(today)} EGP.$bal", "سجلت ${money(e.amount)} جنيه، $what.\nمصاريف النهاردة لحد دلوقتي: ${money(today)} جنيه.$bal"))
     }
 
     private fun expenseReport(c: Context, cmd: ExpenseReport, ar: Boolean, now: Calendar): OfflineResult {
@@ -384,6 +416,24 @@ object Offline {
         )
     }
 
+    /** Sets a one-time reminder for a task and returns its id, or null when Android would not schedule it. */
+    fun linkReminder(c: Context, at: Long, text: String): Long? {
+        val item = ReminderStore.add(c, at, text, "")
+        return try {
+            ReminderManager.schedule(c, item)
+            item.id
+        } catch (e: Exception) {
+            ReminderStore.remove(c, item.id)
+            null
+        }
+    }
+
+    /** A task is done or gone: its reminder should not fire any more. */
+    fun dropReminder(c: Context, e: Entry) {
+        if (e.rid == 0L) return
+        ReminderStore.get(c, e.rid)?.let { ReminderManager.cancel(c, it) }
+    }
+
     private fun schedule(c: Context, at: Long, text: String, repeat: String): Pair<ReminderManager.Scheduled?, Boolean> {
         val item = ReminderStore.add(c, at, text, repeat)
         return try {
@@ -525,16 +575,33 @@ object Offline {
     private fun render(name: String, items: List<Entry>, ar: Boolean): String {
         val title = if (name == ListBook.DEFAULT) t(ar, "List", "القايمة") else if (name == "tasks") t(ar, "Tasks", "المهام") else name
         val open = items.count { !it.done }
-        val body = items.mapIndexed { i, e -> "${i + 1}. ${if (e.done) "[x]" else "[ ]"} ${e.text}" }.joinToString("\n")
+        val body = items.mapIndexed { i, e ->
+            val due = if (e.at > 0 && !e.done) "  (" + SimpleDateFormat("d MMM HH:mm", Locale.US).format(Date(e.at)) + ")" else ""
+            "${i + 1}. ${if (e.done) "[x]" else "[ ]"} ${e.text}$due"
+        }.joinToString("\n")
         return t(ar, "$title ($open open):\n$body", "$title ($open لسه):\n$body")
     }
 
     private fun listAdd(c: Context, cmd: Local.ListAdd, ar: Boolean): OfflineResult {
         if (cmd.items.isEmpty()) return OfflineResult(t(ar, "What should I add? Try: add milk to the list.", "أضيف إيه؟ جرب: ضيف لبن للقايمة."))
         val book = OfflineStore.lists(c)
-        val name = book.add(cmd.list, cmd.items)
+        var linked: String? = null
+        val name = if (cmd.list == "tasks") {
+            // "add task call dad at 5 pm" also sets a reminder, using the same time rules as "remind me".
+            for (item in cmd.items) {
+                val prefix = if (item.any { it in '\u0600'..'\u06FF' }) "فكرني " else "remind me "
+                val r = if (cmd.items.size == 1) Nlu.parse(prefix + item) as? Local.Remind else null
+                if (r != null && r.repeat.isEmpty() && r.at > System.currentTimeMillis() && r.text.isNotBlank()) {
+                    val rid = linkReminder(c, r.at, r.text)
+                    if (rid != null) { book.addTask(r.text, r.at, rid); linked = whenText(r.at, System.currentTimeMillis(), ar); continue }
+                }
+                book.addTask(item)
+            }
+            "tasks"
+        } else book.add(cmd.list, cmd.items)
         OfflineStore.saveLists(c, book)
-        return OfflineResult(t(ar, "Added ${cmd.items.joinToString(", ")}.\n", "ضفت ${cmd.items.joinToString("، ")}.\n") + render(name, book.lists[name]!!, ar))
+        val extra = linked?.let { t(ar, "Reminder set for $it.\n", "ظبطت تذكير $it.\n") } ?: ""
+        return OfflineResult(t(ar, "Added ${cmd.items.joinToString(", ")}.\n", "ضفت ${cmd.items.joinToString("، ")}.\n") + extra + render(name, book.lists[name]!!, ar))
     }
 
     private fun listShow(c: Context, list: String?, ar: Boolean): OfflineResult {
@@ -557,6 +624,7 @@ object Offline {
         hitMessage(h, cmd.item, ar)?.let { return OfflineResult(it) }
         h as ListBook.Hit.Found
         val e = book.tick(h)
+        dropReminder(c, e)
         OfflineStore.saveLists(c, book)
         return OfflineResult(t(ar, "Ticked off ${e.text}.\n", "شطبت ${e.text}.\n") + render(h.list, book.lists[h.list]!!, ar))
     }
@@ -567,6 +635,7 @@ object Offline {
         hitMessage(h, cmd.item, ar)?.let { return OfflineResult(it) }
         h as ListBook.Hit.Found
         val e = book.remove(h)
+        dropReminder(c, e)
         val left = book.lists[h.list].orEmpty()
         if (left.isEmpty()) book.lists.remove(h.list)
         OfflineStore.saveLists(c, book)
@@ -575,6 +644,8 @@ object Offline {
 
     private fun listClear(c: Context, cmd: Local.ListClear, ar: Boolean): OfflineResult {
         val book = OfflineStore.lists(c)
+        val doomed = (if (cmd.list != null) listOfNotNull(book.lists[cmd.list]) else book.lists.values.toList()).flatten().filter { !cmd.onlyDone || it.done }
+        doomed.forEach { dropReminder(c, it) }
         val n = book.clear(cmd.list, cmd.onlyDone)
         OfflineStore.saveLists(c, book)
         return OfflineResult(

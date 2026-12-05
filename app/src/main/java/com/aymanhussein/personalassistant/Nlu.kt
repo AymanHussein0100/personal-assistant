@@ -356,6 +356,7 @@ object Nlu {
         stopwatch(s0)?.let { return it }
         timer(Span(input))?.let { return it }
         countdown(Span(input), now)?.let { return it }
+        Nlu2.budget(Span(input))?.let { return it }
         Nlu2.expense(Span(input))?.let { return it }
         Nlu2.routines(Span(input), routineNames)?.let { return it }
         reminder(Span(input), now)?.let { return it }

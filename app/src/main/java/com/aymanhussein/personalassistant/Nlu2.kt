@@ -6,6 +6,9 @@ import java.util.Calendar
 
 data class ExpenseAdd(val amount: Double, val category: String, val note: String) : Local()
 data class ExpenseReport(val period: String) : Local()
+data class IncomeAdd(val amount: Double, val source: String) : Local()
+data class SetBalance(val amount: Double) : Local()
+object ShowBalance : Local()
 object ExpenseUndo : Local()
 data class Calc(val expr: String) : Local()
 data class Convert(val value: Double, val from: String, val to: String) : Local()
@@ -36,6 +39,31 @@ object Nlu2 {
         Regex("""(?:week|الاسبوع|اسبوع)""").containsMatchIn(t) -> "week"
         Regex("""(?:month|الشهر|شهر)""").containsMatchIn(t) -> "month"
         else -> "today"
+    }
+
+    /** Money received, setting what he has, and asking for the balance. */
+    fun budget(s: Span): Local? {
+        val t = s.norm.trim().trimEnd('?', '.', '!').trim()
+        if (Regex("""^(?:my\s+|what'?s\s+my\s+|whats\s+my\s+|show\s+(?:my\s+)?)?(?:balance|budget)$""").matches(t) ||
+            Regex("""^how much (?:money )?(?:do i have|is left|i have left)(?: left)?$""").matches(t) ||
+            Regex("""^(?:معايا كام|معايه كام|كام معايا|فاضل كام|فاضل معايا كام|رصيدي|رصيدي كام|الرصيد|ميزانيتي|الميزانيه|ميزانيه)$""").matches(t)
+        ) return ShowBalance
+        Regex("""^(?:my\s+balance\s+is|balance\s+is|set\s+(?:my\s+)?balance(?:\s+to)?|balance)\s+$numRe\s*$moneyWord?$""").find(t)?.let { return SetBalance(it.groupValues[1].toDouble()) }
+        Regex("""^(?:i\s+have|i\s+got|i\s+have\s+got)\s+$numRe\s*$moneyWord$""").find(t)?.let { return SetBalance(it.groupValues[1].toDouble()) }
+        Regex("""^(?:معايا|معايه|رصيدي|الرصيد|رصيدي دلوقتي|معايا دلوقتي)\s+$numRe\s*$moneyWord?$""").find(t)?.let { return SetBalance(it.groupValues[1].toDouble()) }
+        Regex("""^(?:i\s+)?(?:got\s+paid|was\s+paid|received|earned|income|salary|deposit(?:ed)?)\s+$numRe\s*$moneyWord?\s*(?:from|for|as|of)?\s*(.*)$""").find(t)?.let { return income(s, it) }
+        Regex("""^(?:قبضت|استلمت|دخلني|جالي|جاني)\s+$numRe\s*$moneyWord?\s*(?:من|عن|علي|ع)?\s*(.*)$""").find(t)?.let { return income(s, it) }
+        Regex("""^(?:قبضت|استلمت)\s+(?!\d)(\S+)\s+$numRe\s*$moneyWord?$""").find(t)?.let {
+            val amount = it.groupValues[2].toDoubleOrNull() ?: return null
+            if (amount > 0) return IncomeAdd(amount, it.groupValues[1])
+        }
+        return null
+    }
+
+    private fun income(s: Span, m: MatchResult): Local? {
+        val amount = m.groupValues[1].toDoubleOrNull() ?: return null
+        if (amount <= 0) return null
+        return IncomeAdd(amount, s.slice(m, 2).trim().trim('.', ',', '!'))
     }
 
     fun expense(s: Span): Local? {

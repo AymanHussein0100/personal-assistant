@@ -211,7 +211,7 @@ private class AppSnackVisuals(
 }
 
 @Composable
-private fun AppSnackbar(data: SnackbarData) {
+internal fun AppSnackbar(data: SnackbarData) {
     val visuals = data.visuals as? AppSnackVisuals
     val kind = visuals?.kind ?: SnackKind.Info
     val (icon, tint) = when (kind) {
@@ -277,6 +277,16 @@ private fun ChatScreen(chat: ChatViewModel) {
     }
 
     chat.pendingMedia?.let { MediaConsentDialog(chat) }
+
+    if (chat.screen == Screen.Lists || chat.screen == Screen.Tasks || chat.screen == Screen.Budget) {
+        BackHandler { chat.closePanel() }
+        when (chat.screen) {
+            Screen.Lists -> ListsScreen(chat, snackbarHost)
+            Screen.Tasks -> TasksScreen(chat, snackbarHost)
+            else -> BudgetScreen(chat, snackbarHost)
+        }
+        return
+    }
 
     if (chat.screen == Screen.Profile) {
         BackHandler { chat.closeProfile() }
@@ -1886,6 +1896,10 @@ private fun DrawerContent(
                 )
             }
 
+            DrawerLink(AppIcons.TaskBox, "Tasks") { chat.openPanel(Screen.Tasks); close() }
+            DrawerLink(AppIcons.Wallet, "Budget") { chat.openPanel(Screen.Budget); close() }
+            DrawerLink(AppIcons.ListIcon, "Lists") { chat.openPanel(Screen.Lists); close() }
+
             Text(
                 stringResource(R.string.drawer_chats),
                 color = Palette.TextSecondary,
@@ -1985,4 +1999,20 @@ private fun AboutDialog(onDismiss: () -> Unit) {
             }) { Text(stringResource(R.string.about_repo), color = Palette.TextSecondary) }
         }
     )
+}
+
+@Composable
+private fun DrawerLink(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = Space.half)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = Space.x2, vertical = Space.x1 + 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = Palette.TextSecondary, modifier = Modifier.size(22.dp))
+        Text(label, color = Palette.Text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = Space.x2))
+    }
 }

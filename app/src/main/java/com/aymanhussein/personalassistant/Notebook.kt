@@ -7,7 +7,8 @@ import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
 /** Lists and tasks. Plain data and rules, so they are tested without a phone. */
-data class Entry(val text: String, val done: Boolean = false)
+/** [at] and [rid] link a task to a reminder: the time it fires and the reminder id. Both are 0 when there is none. */
+data class Entry(val text: String, val done: Boolean = false, val at: Long = 0, val rid: Long = 0)
 
 class ListBook(val lists: LinkedHashMap<String, MutableList<Entry>> = LinkedHashMap()) {
 
@@ -50,6 +51,14 @@ class ListBook(val lists: LinkedHashMap<String, MutableList<Entry>> = LinkedHash
         }
     }
 
+    /** Adds a task, optionally linked to a reminder. Same wording as an existing open task is not added twice. */
+    fun addTask(text: String, at: Long = 0, rid: Long = 0): Boolean {
+        val l = lists.getOrPut("tasks") { ArrayList() }
+        if (l.any { !it.done && same(it.text, text) }) return false
+        l += Entry(text, false, at, rid)
+        return true
+    }
+
     fun tick(h: Hit.Found): Entry {
         val l = lists[h.list]!!
         val e = l[h.index].copy(done = true)
@@ -75,7 +84,7 @@ class ListBook(val lists: LinkedHashMap<String, MutableList<Entry>> = LinkedHash
         val o = JSONObject()
         for ((name, l) in lists) {
             val a = JSONArray()
-            l.forEach { a.put(JSONObject().put("t", it.text).put("d", it.done)) }
+            l.forEach { a.put(JSONObject().put("t", it.text).put("d", it.done).put("a", it.at).put("r", it.rid)) }
             o.put(name, a)
         }
         return o.toString()
@@ -94,7 +103,7 @@ class ListBook(val lists: LinkedHashMap<String, MutableList<Entry>> = LinkedHash
                     val l = ArrayList<Entry>()
                     for (i in 0 until a.length()) {
                         val e = a.getJSONObject(i)
-                        l += Entry(e.getString("t"), e.optBoolean("d"))
+                        l += Entry(e.getString("t"), e.optBoolean("d"), e.optLong("a"), e.optLong("r"))
                     }
                     book.lists[name] = l
                 }
@@ -231,22 +240,40 @@ object OfflineStore {
     @Synchronized fun saveStopwatch(c: Context, s: StopwatchState) = p(c).edit().putString("stopwatch", s.toJson()).apply()
 }
 
-data class Expense(val id: Int, val amount: Double, val category: String, val note: String, val at: Long)
+data class Expense(val id: Int, val amount: Double, val category: String, val note: String, val at: Long, val income: Boolean = false)
 
 /** The expense log. Amounts are in Egyptian pounds, the only currency it tracks. */
-class ExpenseBook(val items: MutableList<Expense> = ArrayList(), var nextId: Int = 1) {
+class ExpenseBook(val items: MutableList<Expense> = ArrayList(), var nextId: Int = 1, var offset: Double = 0.0) {
     fun add(amount: Double, category: String, note: String, at: Long): Expense {
         val e = Expense(nextId++, amount, category.ifBlank { "other" }, note, at)
         items += e
         return e
     }
 
+    fun addIncome(amount: Double, source: String, at: Long): Expense {
+        val e = Expense(nextId++, amount, source.ifBlank { "income" }, "", at, true)
+        items += e
+        return e
+    }
+
+    fun remove(id: Int): Boolean = items.removeAll { it.id == id }
+
+    /** Money received since [since]. */
+    fun income(since: Long): Double = items.filter { it.income && it.at >= since }.sumOf { it.amount }
+
+    /** What he has now: the balance he set, plus all income, minus all spending. */
+    fun balance(): Double = offset + items.filter { it.income }.sumOf { it.amount } - items.filter { !it.income }.sumOf { it.amount }
+
+    fun setBalance(target: Double) { offset += target - balance() }
+
+    fun hasBudget(): Boolean = offset != 0.0 || items.any { it.income }
+
     fun undo(): Expense? = items.maxByOrNull { it.id }?.also { items.remove(it) }
 
     data class Report(val total: Double, val count: Int, val byCategory: List<Pair<String, Double>>)
 
     fun report(since: Long): Report {
-        val pick = items.filter { it.at >= since }
+        val pick = items.filter { !it.income && it.at >= since }
         val by = pick.groupBy { CommandParser.normalize(it.category) }
             .map { (_, v) -> v.first().category to v.sumOf { it.amount } }
             .sortedByDescending { it.second }
@@ -255,8 +282,8 @@ class ExpenseBook(val items: MutableList<Expense> = ArrayList(), var nextId: Int
 
     fun toJson(): String {
         val a = JSONArray()
-        items.forEach { a.put(JSONObject().put("id", it.id).put("a", it.amount).put("c", it.category).put("n", it.note).put("t", it.at)) }
-        return JSONObject().put("next", nextId).put("items", a).toString()
+        items.forEach { a.put(JSONObject().put("id", it.id).put("a", it.amount).put("c", it.category).put("n", it.note).put("t", it.at).put("i", it.income)) }
+        return JSONObject().put("next", nextId).put("o", offset).put("items", a).toString()
     }
 
     companion object {
@@ -268,9 +295,9 @@ class ExpenseBook(val items: MutableList<Expense> = ArrayList(), var nextId: Int
                 val l = ArrayList<Expense>()
                 for (i in 0 until a.length()) {
                     val e = a.getJSONObject(i)
-                    l += Expense(e.getInt("id"), e.getDouble("a"), e.getString("c"), e.optString("n"), e.getLong("t"))
+                    l += Expense(e.getInt("id"), e.getDouble("a"), e.getString("c"), e.optString("n"), e.getLong("t"), e.optBoolean("i"))
                 }
-                ExpenseBook(l, o.optInt("next", (l.maxOfOrNull { it.id } ?: 0) + 1))
+                ExpenseBook(l, o.optInt("next", (l.maxOfOrNull { it.id } ?: 0) + 1), o.optDouble("o", 0.0))
             } catch (e: Exception) {
                 ExpenseBook()
             }

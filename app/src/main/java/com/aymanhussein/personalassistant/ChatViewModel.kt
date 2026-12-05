@@ -60,7 +60,7 @@ data class ChatMessage(
     val ai: Boolean = false
 )
 
-enum class Screen { Chat, Settings, Permissions, Allowlist, Profile, Threads }
+enum class Screen { Chat, Settings, Permissions, Allowlist, Profile, Threads, Lists, Tasks, Budget }
 
 enum class SnackKind { Success, Error, Info }
 
@@ -472,6 +472,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeSettings() {
+        screen = Screen.Chat
+    }
+
+    fun openPanel(s: Screen) {
+        screen = s
+    }
+
+    fun closePanel() {
         screen = Screen.Chat
     }
 
