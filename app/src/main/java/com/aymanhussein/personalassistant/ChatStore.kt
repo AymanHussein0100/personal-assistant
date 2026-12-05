@@ -16,7 +16,7 @@ object ChatStore {
         val arr = JSONArray()
         messages.filter { !it.thinking }.takeLast(MAX_MESSAGES).forEach { m ->
             val o = JSONObject()
-                .put("id", m.id).put("text", m.text).put("user", m.fromUser).put("time", m.timeMillis).put("ai", m.ai)
+                .put("id", m.id).put("text", m.text).put("user", m.fromUser).put("time", m.timeMillis).put("ai", m.ai).put("cloud", m.cloud)
             m.attachment?.let { o.put("att", JSONObject().put("path", it.path).put("name", it.name).put("mime", it.mime).put("size", it.sizeBytes)) }
             m.voice?.let { o.put("voice", JSONObject().put("path", it.path).put("dur", it.durationMs)) }
             m.event?.let { o.put("event", JSONObject().put("title", it.title).put("start", it.startMillis).put("dur", it.durationMin).put("state", it.state.name)) }
@@ -39,7 +39,7 @@ object ChatStore {
                 ChatMessage(
                     id = o.getLong("id"), text = o.optString("text"), fromUser = o.optBoolean("user"),
                     timeMillis = o.optLong("time"), attachment = att?.takeIf { File(it.path).exists() },
-                    voice = voice?.takeIf { File(it.path).exists() }, event = ev, ai = o.optBoolean("ai")
+                    voice = voice?.takeIf { File(it.path).exists() }, event = ev, ai = o.optBoolean("ai"), cloud = o.optBoolean("cloud", false)
                 )
             } catch (e: Exception) {
                 null

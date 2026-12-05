@@ -57,7 +57,13 @@ data class ChatMessage(
     val voice: VoiceNote? = null,
     val event: EventProposal? = null,
     /** True when the text came from Gemini, so it can go back into the AI conversation history. */
-    val ai: Boolean = false
+    val ai: Boolean = false,
+    /**
+     * True only for a message of his that was actually sent to Gemini. Messages the phone handled itself
+     * (budget, tasks, reminders...) stay false, and so do messages saved before this flag existed, so none
+     * of them can come back as chat history in a later request.
+     */
+    val cloud: Boolean = false
 )
 
 enum class Screen { Chat, Settings, Permissions, Allowlist, Profile, Threads, Lists, Tasks, Budget }
@@ -385,14 +391,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun rebuildHistory() {
         aiHistory.clear()
-        for (m in messages.takeLast(30)) {
-            when {
-                m.fromUser && m.voice != null -> aiHistory += Turn("user", "[voice note]")
-                m.fromUser && m.attachment?.isImage == true -> aiHistory += Turn("user", "[image] " + m.text)
-                m.fromUser && m.text.isNotEmpty() -> aiHistory += Turn("user", m.text)
-                !m.fromUser && m.ai && m.text.isNotEmpty() -> aiHistory += Turn("model", m.text)
-            }
-        }
+        aiHistory += HistoryRestore.build(messages)
         while (aiHistory.size > 20) aiHistory.removeAt(0)
     }
 
@@ -806,6 +805,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         usageTick++
         return when (result) {
             is GeminiResult.Text -> {
+                withContext(Dispatchers.Main) { markLastUserCloud() }
                 aiHistory += Turn("user", historyText)
                 aiHistory += Turn("model", result.text)
                 while (aiHistory.size > 20) aiHistory.removeAt(0)
@@ -816,6 +816,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val local = if (media.isEmpty() && text.isNotEmpty()) localReply(text, aiDown = result.message) else result.message
                 local to false
             }
+        }
+    }
+
+    /** The message he just sent went to Gemini, so it may be part of the saved AI history. */
+    private fun markLastUserCloud() {
+        val i = messages.indexOfLast { it.fromUser }
+        if (i >= 0 && !messages[i].cloud) {
+            messages[i] = messages[i].copy(cloud = true)
+            commit()
         }
     }
 
