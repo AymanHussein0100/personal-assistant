@@ -454,7 +454,6 @@ fun BudgetScreen(chat: ChatViewModel, host: SnackbarHostState) {
         tick++
     }
     var monthOffset by remember { mutableStateOf(0) }
-    var period by remember { mutableStateOf("month") }
     var dialog by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<Expense?>(null) }
     var deleted by remember { mutableStateOf<Expense?>(null) }
@@ -462,14 +461,14 @@ fun BudgetScreen(chat: ChatViewModel, host: SnackbarHostState) {
     val monthStart = monthStart(monthOffset)
     val monthEnd = monthEnd(monthOffset)
     val currentMonth = monthOffset == 0
-    val effective = if (currentMonth) period else "month"
-    val since = if (effective == "month") monthStart else Nlu2.periodStart(effective, Calendar.getInstance())
-    val until = if (effective == "month") monthEnd else Long.MAX_VALUE
-    val report = book.report(since, until)
-    val received = book.income(since, until)
+    // The month is the only period. Entries are counted on the day he records them.
+    val report = book.report(monthStart, monthEnd)
+    val received = book.income(monthStart, monthEnd)
 
-    val monthTotal = book.report(monthStart, monthEnd).total
-    val monthIncome = book.income(monthStart, monthEnd)
+    val monthTotal = report.total
+    val monthIncome = received
+    val todayStart = Nlu2.periodStart("today", Calendar.getInstance())
+    val todaySpent = book.report(todayStart, todayStart + 24L * 60 * 60 * 1000).total
     val left = if (book.hasBudget()) book.balance() else monthIncome - monthTotal
     val daysLeft = daysLeftInMonth()
 
@@ -491,6 +490,12 @@ fun BudgetScreen(chat: ChatViewModel, host: SnackbarHostState) {
                 stringResource(if (book.hasBudget()) R.string.budget_help_set else R.string.budget_help_unset),
                 color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall
             )
+            if (currentMonth && todaySpent > 0) {
+                Text(
+                    stringResource(R.string.budget_today_spent, money(todaySpent)),
+                    color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall
+                )
+            }
             Row(modifier = Modifier.padding(top = Space.x1), horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
                 Chip(stringResource(R.string.budget_income_add), Palette.Success) { dialog = "income" }
                 Chip(stringResource(R.string.budget_expense_add), Palette.Danger) { dialog = "expense" }
@@ -526,14 +531,6 @@ fun BudgetScreen(chat: ChatViewModel, host: SnackbarHostState) {
             )
             if (!currentMonth) SmallButton(AppIcons.ChevronRight, stringResource(R.string.budget_next_month)) { monthOffset++ }
         }
-        if (currentMonth) {
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
-                listOf("today" to R.string.budget_today, "week" to R.string.budget_week, "month" to R.string.budget_month).forEach { (k, label) ->
-                    Chip(stringResource(label), Palette.Text) { period = k }
-                }
-            }
-        }
-
         Row(horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
             Card(Modifier.weight(1f)) {
                 Text(stringResource(R.string.budget_received), color = Palette.TextSecondary, style = MaterialTheme.typography.labelMedium)

@@ -351,7 +351,6 @@
     <string name="budget_expense_add">- مصروف</string>
     <string name="budget_i_have">معايا...</string>
     <string name="budget_today">النهاردة</string>
-    <string name="budget_week">الأسبوع</string>
     <string name="budget_month">الشهر</string>
     <string name="budget_received">استلمت</string>
     <string name="budget_spent">صرفت</string>
@@ -381,4 +380,5 @@
     <string name="budget_today_total">%1$s النهاردة</string>
     <string name="budget_common">الأكثر استخدامًا</string>
     <string name="budget_yesterday">إمبارح</string>
+    <string name="budget_today_spent">صرفت النهاردة: %1$s</string>
 </resources>
