@@ -401,4 +401,8 @@
     <string name="account_need_sign_in">سجّل الدخول الأول.</string>
     <string name="account_need_details">اكتب الإيميل والباسورد.</string>
     <string name="account_synced">تمت المزامنة.</string>
+    <string name="account_imported">تم نقل %1$d مهمة للحساب ده.</string>
+    <string name="account_changed_mid_sync">الحساب اتغيّر أثناء المزامنة، فما اتحفظش حاجة.</string>
+    <string name="account_local_only">في %1$d مهمة على الموبايل مش في الحساب ده</string>
+    <string name="account_import">انقلهم للحساب</string>
 </resources>

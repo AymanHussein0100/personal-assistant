@@ -427,4 +427,8 @@
     <string name="account_need_sign_in">Sign in first.</string>
     <string name="account_need_details">Enter your email and password.</string>
     <string name="account_synced">Synced.</string>
+    <string name="account_imported">%1$d tasks moved into this account.</string>
+    <string name="account_changed_mid_sync">The account changed during the sync, so nothing was saved.</string>
+    <string name="account_local_only">%1$d tasks on this phone are not in this account</string>
+    <string name="account_import">Move them in</string>
 </resources>

@@ -388,13 +388,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var cloudLastSync by mutableStateOf(0L)
         private set
 
+    /** Tasks on this phone that are not in the account yet. Never moved in without him asking. */
+    var localOnlyTasks by mutableStateOf(0)
+        private set
+
     private fun cloudPrefs() = getApplication<Application>().getSharedPreferences("offline", Context.MODE_PRIVATE)
 
     fun refreshCloudNow() {
         val app = getApplication<Application>()
         cloudConfigured = Cloud.isConfigured(app)
         cloudEmail = Cloud.session(app)?.email ?: ""
-        cloudLastSync = cloudPrefs().getLong("cloud_last_sync", 0L)
+        val owner = Cloud.ownerKey(app)
+        cloudLastSync = cloudPrefs().getLong(Scope.lastSyncKey(owner), 0L)
+        localOnlyTasks = if (owner == null) 0 else (OfflineStore.listsUnowned(app).lists["tasks"]?.size ?: 0)
     }
 
     fun saveCloudProject(url: String, key: String): String? {
@@ -457,59 +463,80 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Syncs the Tasks list with his own project. Local data stays whatever happens. */
+    /**
+     * Moves the tasks that were recorded before there was an account into the signed-in one.
+     * Only runs because he tapped it: those tasks are his, and the app never decides on its own
+     * to hand them to whichever account signs in next.
+     */
+    fun importLocalTasks() {
+        val app = getApplication<Application>()
+        val owner = Cloud.ownerKey(app)
+        if (owner == null) {
+            snack(lctx().getString(R.string.account_need_sign_in), SnackKind.Error)
+            return
+        }
+        val unowned = OfflineStore.listsUnowned(app)
+        val theirs = OfflineStore.listsAt(app, Scope.listsKey(owner))
+        val moved = LocalImport.move(unowned.lists["tasks"].orEmpty(), theirs.lists["tasks"].orEmpty())
+        theirs.lists["tasks"] = ArrayList(moved.intoAccount)
+        OfflineStore.saveListsAt(app, Scope.listsKey(owner), theirs)
+        unowned.lists.remove("tasks")
+        OfflineStore.saveListsAt(app, Scope.listsKey(null), unowned)
+        refreshCloudNow()
+        snack(lctx().getString(R.string.account_imported, moved.count), SnackKind.Success)
+        syncCloud(manual = true)
+    }
+
+    /**
+     * Syncs the Tasks list with the signed-in account's own project. The session and the account
+     * are pinned when the sync starts, so a sign-out or a different sign-in while it runs cannot
+     * make it read, send or file anything under the wrong person.
+     */
     fun syncCloud(manual: Boolean = false) {
         if (cloudBusy) return
         val app = getApplication<Application>()
-        if (!Cloud.isSignedIn(app) || !Cloud.isConfigured(app)) {
+        val owner = Cloud.ownerKey(app)
+        val session = Cloud.freshSession(app)
+        if (owner == null || session == null || !Cloud.isConfigured(app)) {
             if (manual) snack(lctx().getString(R.string.account_need_sign_in), SnackKind.Error)
             return
         }
         cloudBusy = true
         viewModelScope.launch(Dispatchers.IO) {
-            var problem: String? = null
-            try {
-                val (remote, pullError) = Cloud.pullTasks(app)
-                if (remote == null) {
-                    problem = pullError
-                } else {
-                    val book = OfflineStore.lists(app)
-                    val tasks = book.lists["tasks"] ?: ArrayList()
-                    val plan = TaskSync.merge(tasks, remote, System.currentTimeMillis()) {
-                        java.util.UUID.randomUUID().toString()
-                    }
-                    var items = plan.items
-                    val (server, pushError) = Cloud.pushTasks(app, plan.upserts)
-                    if (server == null) {
-                        problem = pushError
-                    } else {
-                        val byId = server.associateBy { it.id }
-                        items = items.map { e ->
-                            byId[e.uuid]?.let { e.copy(dirty = false, updatedAt = it.updatedAt) } ?: e
-                        }
-                    }
-                    val known = Cloud.known(app)
-                    val gone = TaskSync.goneIds(known, items)
-                    if (problem == null && gone.isNotEmpty()) problem = Cloud.markDeleted(app, gone)
-                    if (problem == null) {
-                        book.lists["tasks"] = ArrayList(items)
-                        OfflineStore.saveLists(app, book)
-                        val ids = (known - gone.toSet()) + items.map { it.uuid }
-                        Cloud.setKnown(app, ids.filter { it.isNotEmpty() }.distinct())
-                        cloudPrefs().edit().putLong("cloud_last_sync", System.currentTimeMillis()).apply()
-                    }
+            val problem = try {
+                AccountSync.run(AndroidSyncStore(app, session), owner, System.currentTimeMillis()) {
+                    java.util.UUID.randomUUID().toString()
                 }
             } catch (e: Exception) {
-                problem = e.message ?: "Sync failed."
+                e.message ?: "Sync failed."
             }
             withContext(Dispatchers.Main) {
                 cloudBusy = false
                 refreshCloudNow()
                 when {
+                    problem == AccountSync.ACCOUNT_CHANGED ->
+                        snack(lctx().getString(R.string.account_changed_mid_sync), SnackKind.Error)
                     problem != null -> snack(problem, SnackKind.Error)
                     manual -> snack(lctx().getString(R.string.account_synced), SnackKind.Success)
                 }
             }
+        }
+    }
+
+    private class AndroidSyncStore(private val app: Application, private val session: Cloud.Session) : SyncStore {
+        override fun lists(key: String) = OfflineStore.listsAt(app, key)
+        override fun saveLists(key: String, book: ListBook) {
+            OfflineStore.saveListsAt(app, key, book)
+        }
+        override fun known(owner: String) = Cloud.known(app, owner)
+        override fun setKnown(owner: String, ids: Collection<String>) = Cloud.setKnown(app, owner, ids)
+        override fun pull(owner: String) = Cloud.pullTasks(app, session)
+        override fun push(owner: String, rows: List<TaskRow>) = Cloud.pushTasks(app, session, rows)
+        override fun markDeleted(owner: String, ids: List<String>) = Cloud.markDeleted(app, session, ids)
+        override fun currentOwner(): String? = Cloud.ownerKey(app)
+        override fun saveLastSync(owner: String, at: Long) {
+            app.getSharedPreferences("offline", Context.MODE_PRIVATE).edit()
+                .putLong(Scope.lastSyncKey(owner), at).apply()
         }
     }
 

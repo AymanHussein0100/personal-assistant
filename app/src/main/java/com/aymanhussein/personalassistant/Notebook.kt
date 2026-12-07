@@ -249,8 +249,18 @@ object Countdown {
 object OfflineStore {
     private fun p(c: Context) = c.getSharedPreferences("offline", Context.MODE_PRIVATE)
 
-    @Synchronized fun lists(c: Context) = ListBook.fromJson(p(c).getString("lists", null))
-    @Synchronized fun saveLists(c: Context, b: ListBook) = p(c).edit().putString("lists", b.toJson()).apply()
+    /**
+     * Lists belong to the account that is signed in, so two accounts on one phone never see each
+     * other's. Signed out, this is the phone's own data, which is never handed to an account
+     * unless the person imports it.
+     */
+    @Synchronized fun listsAt(c: Context, key: String) = ListBook.fromJson(p(c).getString(key, null))
+    @Synchronized fun lists(c: Context) = listsAt(c, Scope.listsKey(Cloud.ownerKey(c)))
+    @Synchronized fun listsUnowned(c: Context) = listsAt(c, Scope.listsKey(null))
+    @Synchronized fun saveListsAt(c: Context, key: String, b: ListBook) {
+        p(c).edit().putString(key, b.toJson()).apply()
+    }
+    @Synchronized fun saveLists(c: Context, b: ListBook) = saveListsAt(c, Scope.listsKey(Cloud.ownerKey(c)), b)
     @Synchronized fun notes(c: Context) = NoteBook.fromJson(p(c).getString("notes", null))
     @Synchronized fun saveNotes(c: Context, b: NoteBook) = p(c).edit().putString("notes", b.toJson()).apply()
     @Synchronized fun expenses(c: Context) = ExpenseBook.fromJson(p(c).getString("expenses", null))

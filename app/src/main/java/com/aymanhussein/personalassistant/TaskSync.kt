@@ -70,6 +70,28 @@ object TaskSync {
         return Plan(items, upserts, added, updated, removed)
     }
 
+    /** What one sync step should do, end to end. */
+    data class Step(
+        val items: List<Entry>,
+        val upserts: List<TaskRow>,
+        val deletes: List<String>,
+        val added: Int,
+        val updated: Int,
+        val removed: Int
+    )
+
+    /**
+     * One full sync step against one account's rows: merge, then work out which tasks were
+     * deleted here and must be deleted there. Only ever called with the rows of the account
+     * that owns the local list, which is what keeps two accounts apart.
+     */
+    fun syncStep(local: List<Entry>, remote: List<TaskRow>, known: List<String>, now: Long, newId: () -> String): Step {
+        val plan = merge(local, remote, now, newId)
+        val gone = goneIds(known, plan.items)
+        val upserts = plan.upserts.filter { row -> gone.none { it == row.id } }
+        return Step(plan.items, upserts, gone, plan.added, plan.updated, plan.removed)
+    }
+
     /** Tasks that used to be in the cloud and are no longer on this phone: they were deleted here. */
     fun goneIds(known: Collection<String>, items: List<Entry>): List<String> =
         known.filter { id -> items.none { it.uuid == id } }

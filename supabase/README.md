@@ -23,3 +23,13 @@ write rows where `user_id = auth.uid()`.
 
 500 MB database, 5 GB egress a month, 50,000 signed-in users, two projects. A free project
 pauses after a week with almost no activity; the dashboard resumes it with the data intact.
+
+## Two accounts on one phone
+
+The phone keeps each account's data under its own key: the project ref plus the user id. So
+signing out and signing in as somebody else shows that person their own tasks, never the last
+person's, and a sync only ever reads, sends and files under the account it started on.
+
+Tasks recorded before there was any account stay in the phone's own, ownerless list. They are
+never adopted by whichever account signs in next; Settings shows how many there are and a
+button to move them into the account, and nothing moves until that button is pressed.

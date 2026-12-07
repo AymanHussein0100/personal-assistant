@@ -189,9 +189,12 @@ private fun pickDateTime(c: android.content.Context, onPicked: (Long) -> Unit) {
 fun ListsScreen(chat: ChatViewModel, host: SnackbarHostState) {
     val c = LocalContext.current
     var tick by remember { mutableStateOf(0) }
-    val book = remember(tick) { OfflineStore.lists(c) }
+    // Keyed on the account as well as the tick, so signing in or out re-reads the right data.
+    val owner = Cloud.ownerKey(c)
+    val bookKey = remember(tick, owner) { Scope.listsKey(owner) }
+    val book = remember(tick, owner) { OfflineStore.listsAt(c, bookKey) }
     fun save() {
-        OfflineStore.saveLists(c, book)
+        OfflineStore.saveListsAt(c, bookKey, book)
         tick++
     }
     var newName by remember { mutableStateOf("") }
@@ -327,10 +330,13 @@ fun ListsScreen(chat: ChatViewModel, host: SnackbarHostState) {
 fun TasksScreen(chat: ChatViewModel, host: SnackbarHostState) {
     val c = LocalContext.current
     var tick by remember { mutableStateOf(0) }
-    val book = remember(tick) { OfflineStore.lists(c) }
+    // Keyed on the account as well as the tick, so signing in or out re-reads the right data.
+    val owner = Cloud.ownerKey(c)
+    val bookKey = remember(tick, owner) { Scope.listsKey(owner) }
+    val book = remember(tick, owner) { OfflineStore.listsAt(c, bookKey) }
     val tasks = book.lists.getOrPut("tasks") { ArrayList() }
     fun save() {
-        OfflineStore.saveLists(c, book)
+        OfflineStore.saveListsAt(c, bookKey, book)
         tick++
     }
     var text by remember { mutableStateOf("") }
@@ -824,6 +830,15 @@ internal fun AccountSection(chat: ChatViewModel) {
                 else stringResource(R.string.account_never_synced),
                 color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall
             )
+            if (chat.localOnlyTasks > 0) {
+                Spacer(Modifier.height(Space.x1))
+                Text(
+                    stringResource(R.string.account_local_only, chat.localOnlyTasks),
+                    color = Palette.Text, style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.height(Space.half))
+                Chip(stringResource(R.string.account_import), Palette.Accent) { chat.importLocalTasks() }
+            }
         }
     }
 }

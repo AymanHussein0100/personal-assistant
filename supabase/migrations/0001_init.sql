@@ -48,7 +48,7 @@ create table if not exists public.lists (
 create table if not exists public.list_items (
   id         uuid primary key default gen_random_uuid(),
   user_id    uuid not null default auth.uid() references auth.users(id) on delete cascade,
-  list_id    uuid not null references public.lists(id) on delete cascade,
+  list_id    uuid not null,
   text       text not null,
   done       boolean not null default false,
   position   integer not null default 0,
@@ -56,6 +56,17 @@ create table if not exists public.list_items (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+-- A child row may only point at a parent owned by the same person. The foreign key carries
+-- the owner as well as the id, so the database refuses a row that points at somebody else's
+-- list or conversation, whatever the policy on the child row says on its own.
+alter table public.lists drop constraint if exists lists_id_owner_key;
+alter table public.lists add constraint lists_id_owner_key unique (id, user_id);
+
+alter table public.list_items drop constraint if exists list_items_list_owner_fkey;
+alter table public.list_items
+  add constraint list_items_list_owner_fkey
+  foreign key (list_id, user_id) references public.lists (id, user_id) on delete cascade;
 
 -- ---------------------------------------------------------------------------
 -- conversations and messages: the chat
@@ -74,7 +85,7 @@ create table if not exists public.conversations (
 create table if not exists public.messages (
   id             uuid primary key default gen_random_uuid(),
   user_id        uuid not null default auth.uid() references auth.users(id) on delete cascade,
-  conversation_id uuid not null references public.conversations(id) on delete cascade,
+  conversation_id uuid not null,
   role           text not null check (role in ('user', 'agent')),
   body           text not null,
   cloud_eligible boolean not null default false,
@@ -82,6 +93,14 @@ create table if not exists public.messages (
   created_at     timestamptz not null default now(),
   updated_at     timestamptz not null default now()
 );
+
+alter table public.conversations drop constraint if exists conversations_id_owner_key;
+alter table public.conversations add constraint conversations_id_owner_key unique (id, user_id);
+
+alter table public.messages drop constraint if exists messages_conversation_owner_fkey;
+alter table public.messages
+  add constraint messages_conversation_owner_fkey
+  foreign key (conversation_id, user_id) references public.conversations (id, user_id) on delete cascade;
 
 comment on column public.messages.cloud_eligible is
   'Whether this message may be sent to Gemini. Set locally by the app and never changed by a sync.';

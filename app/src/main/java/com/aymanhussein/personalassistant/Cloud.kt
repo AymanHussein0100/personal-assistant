@@ -38,7 +38,7 @@ object Cloud {
     }
 
     fun clearConfig(c: Context) {
-        prefs(c).edit().remove(P_URL).remove(P_KEY).remove(P_KNOWN).apply()
+        prefs(c).edit().remove(P_URL).remove(P_KEY).apply()
     }
 
     // ---------------------------------------------------------------- session
@@ -56,6 +56,12 @@ object Cloud {
     }
 
     fun isSignedIn(c: Context): Boolean = session(c) != null
+
+    /** Which account this phone is on right now: project plus user, or null when signed out. */
+    fun ownerKey(c: Context): String? {
+        val s = session(c) ?: return null
+        return Scope.owner(url(c), s.userId)
+    }
 
     private fun storeSession(c: Context, o: JSONObject): Session? {
         val access = o.optString("access_token").ifEmpty { return null }
@@ -107,7 +113,7 @@ object Cloud {
         return "Account created. Confirm the email that was sent, then sign in."
     }
 
-    private fun fresh(c: Context): Session? {
+    fun freshSession(c: Context): Session? {
         val s = session(c) ?: return null
         if (s.expiresAt - 60_000 > System.currentTimeMillis()) return s
         if (s.refresh.isEmpty()) return s
@@ -119,8 +125,7 @@ object Cloud {
 
     // ----------------------------------------------------------------- tasks
 
-    fun pullTasks(c: Context): Pair<List<TaskRow>?, String?> {
-        val s = fresh(c) ?: return null to "Sign in first."
+    fun pullTasks(c: Context, s: Session): Pair<List<TaskRow>?, String?> {
         val q = "select=id,text,done,due_at,reminder_id,deleted,updated_at"
         val r = call("GET", "${url(c)}/rest/v1/tasks?$q", key(c), s.access, null)
         if (r.code !in 200..299) return null to explain(r)
@@ -146,9 +151,8 @@ object Cloud {
     }
 
     /** Sends rows up. Returns what the database now holds, or null and a reason. */
-    fun pushTasks(c: Context, rows: List<TaskRow>): Pair<List<TaskRow>?, String?> {
+    fun pushTasks(c: Context, s: Session, rows: List<TaskRow>): Pair<List<TaskRow>?, String?> {
         if (rows.isEmpty()) return emptyList<TaskRow>() to null
-        val s = fresh(c) ?: return null to "Sign in first."
         val a = JSONArray()
         for (r in rows) {
             a.put(
@@ -180,9 +184,8 @@ object Cloud {
     }
 
     /** Marks rows deleted in the cloud. */
-    fun markDeleted(c: Context, ids: List<String>): String? {
+    fun markDeleted(c: Context, s: Session, ids: List<String>): String? {
         if (ids.isEmpty()) return null
-        val s = fresh(c) ?: return "Sign in first."
         val list = ids.joinToString(",") { "\"$it\"" }
         val r = call(
             "PATCH", "${url(c)}/rest/v1/tasks?id=in.($list)", key(c), s.access,
@@ -193,15 +196,15 @@ object Cloud {
 
     // ---------------------------------------------------------- what we knew
 
-    fun known(c: Context): List<String> = try {
-        val a = JSONArray(prefs(c).getString(P_KNOWN, "[]") ?: "[]")
+    fun known(c: Context, owner: String?): List<String> = try {
+        val a = JSONArray(prefs(c).getString(Scope.knownKey(owner), "[]") ?: "[]")
         (0 until a.length()).map { a.getString(it) }
     } catch (e: Exception) {
         emptyList()
     }
 
-    fun setKnown(c: Context, ids: Collection<String>) {
-        prefs(c).edit().putString(P_KNOWN, JSONArray(ids.toList()).toString()).apply()
+    fun setKnown(c: Context, owner: String?, ids: Collection<String>) {
+        prefs(c).edit().putString(Scope.knownKey(owner), JSONArray(ids.toList()).toString()).apply()
     }
 
     // ------------------------------------------------------------------ http
