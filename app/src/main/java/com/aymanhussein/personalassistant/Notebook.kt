@@ -8,7 +8,18 @@ import java.time.temporal.ChronoUnit
 
 /** Lists and tasks. Plain data and rules, so they are tested without a phone. */
 /** [at] and [rid] link a task to a reminder: the time it fires and the reminder id. Both are 0 when there is none. */
-data class Entry(val text: String, val done: Boolean = false, val at: Long = 0, val rid: Long = 0)
+data class Entry(
+    val text: String,
+    val done: Boolean = false,
+    val at: Long = 0,
+    val rid: Long = 0,
+    /** Stable id shared with the cloud, empty until the item has ever been synced. */
+    val uuid: String = "",
+    /** When this item last changed here. Sync compares it with the cloud copy. */
+    val updatedAt: Long = 0,
+    /** Changed on this phone since the last sync, so it goes up whatever the clocks say. */
+    val dirty: Boolean = false
+)
 
 class ListBook(val lists: LinkedHashMap<String, MutableList<Entry>> = LinkedHashMap()) {
 
@@ -55,13 +66,13 @@ class ListBook(val lists: LinkedHashMap<String, MutableList<Entry>> = LinkedHash
     fun addTask(text: String, at: Long = 0, rid: Long = 0): Boolean {
         val l = lists.getOrPut("tasks") { ArrayList() }
         if (l.any { !it.done && same(it.text, text) }) return false
-        l += Entry(text, false, at, rid)
+        l += Entry(text, false, at, rid, updatedAt = System.currentTimeMillis(), dirty = true)
         return true
     }
 
     fun tick(h: Hit.Found): Entry {
         val l = lists[h.list]!!
-        val e = l[h.index].copy(done = true)
+        val e = l[h.index].copy(done = true, updatedAt = System.currentTimeMillis(), dirty = true)
         l[h.index] = e
         return e
     }
@@ -84,7 +95,12 @@ class ListBook(val lists: LinkedHashMap<String, MutableList<Entry>> = LinkedHash
         val o = JSONObject()
         for ((name, l) in lists) {
             val a = JSONArray()
-            l.forEach { a.put(JSONObject().put("t", it.text).put("d", it.done).put("a", it.at).put("r", it.rid)) }
+            l.forEach {
+                a.put(
+                    JSONObject().put("t", it.text).put("d", it.done).put("a", it.at).put("r", it.rid)
+                        .put("u", it.uuid).put("up", it.updatedAt).put("dy", it.dirty)
+                )
+            }
             o.put(name, a)
         }
         return o.toString()
@@ -103,7 +119,10 @@ class ListBook(val lists: LinkedHashMap<String, MutableList<Entry>> = LinkedHash
                     val l = ArrayList<Entry>()
                     for (i in 0 until a.length()) {
                         val e = a.getJSONObject(i)
-                        l += Entry(e.getString("t"), e.optBoolean("d"), e.optLong("a"), e.optLong("r"))
+                        l += Entry(
+                            e.getString("t"), e.optBoolean("d"), e.optLong("a"), e.optLong("r"),
+                            e.optString("u"), e.optLong("up"), e.optBoolean("dy")
+                        )
                     }
                     book.lists[name] = l
                 }

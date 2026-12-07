@@ -1,0 +1,25 @@
+# Cloud accounts and sync
+
+The app works signed out, on the phone, exactly as before. Signing in adds sync.
+
+## Apply the schema (once)
+
+1. Open the project in the Supabase dashboard.
+2. SQL Editor > New query.
+3. Paste all of `migrations/0001_init.sql` and press Run. It should finish without errors.
+
+The file creates the tables, keeps `updated_at` correct, makes a profile row for every new
+account, and turns on row level security on every table. A signed-in person can only read and
+write rows where `user_id = auth.uid()`.
+
+## What must never happen
+
+- No service-role or secret key in the app, the repo or the build. The app only ever uses the
+  publishable key plus the signed-in user's own token.
+- No passwords stored on the phone. The session token is kept in encrypted storage, and the
+  password is used once at sign-in and then dropped.
+
+## Free plan
+
+500 MB database, 5 GB egress a month, 50,000 signed-in users, two projects. A free project
+pauses after a week with almost no activity; the dashboard resumes it with the data intact.

@@ -15,6 +15,7 @@ object SecureStore {
     private const val PLAIN_FILE = "settings"
     private const val KEY_API = "gemini_api_key"
     private const val KEY_MODEL = "gemini_model"
+    private const val KEY_CLOUD = "cloud_session"
 
     @Volatile
     private var cached: SharedPreferences? = null
@@ -67,6 +68,26 @@ object SecureStore {
     fun clearKey(context: Context) {
         try {
             secure(context)?.edit()?.remove(KEY_API)?.commit()
+        } catch (e: Exception) {
+        }
+    }
+
+    /** The signed-in session for the cloud account: tokens only, never the password. */
+    fun getCloudSession(context: Context): String? = try {
+        secure(context)?.getString(KEY_CLOUD, null)
+    } catch (e: Exception) {
+        null
+    }
+
+    fun saveCloudSession(context: Context, json: String): Boolean = try {
+        secure(context)?.edit()?.putString(KEY_CLOUD, json)?.commit() == true
+    } catch (e: Exception) {
+        false
+    }
+
+    fun clearCloudSession(context: Context) {
+        try {
+            secure(context)?.edit()?.remove(KEY_CLOUD)?.commit()
         } catch (e: Exception) {
         }
     }
