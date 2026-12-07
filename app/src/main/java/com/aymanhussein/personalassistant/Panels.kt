@@ -39,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +52,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -106,7 +109,14 @@ private fun Card(modifier: Modifier = Modifier, content: @Composable ColumnScope
 }
 
 @Composable
-private fun Field(value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier, number: Boolean = false) {
+private fun Field(
+    value: String,
+    onChange: (String) -> Unit,
+    hint: String,
+    modifier: Modifier = Modifier,
+    number: Boolean = false,
+    password: Boolean = false
+) {
     TextField(
         value = value,
         onValueChange = onChange,
@@ -115,6 +125,7 @@ private fun Field(value: String, onChange: (String) -> Unit, hint: String, modif
         placeholder = { Text(hint, color = Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium) },
         textStyle = MaterialTheme.typography.bodyMedium,
         keyboardOptions = KeyboardOptions(keyboardType = if (number) KeyboardType.Decimal else KeyboardType.Text),
+        visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
         colors = TextFieldDefaults.colors(
             focusedContainerColor = Palette.SurfaceHigh,
             unfocusedContainerColor = Palette.SurfaceHigh,
@@ -757,4 +768,62 @@ private fun daysLeftInMonth(): Int {
     val now = Calendar.getInstance()
     val last = (now.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH)) }
     return last.get(Calendar.DAY_OF_MONTH) - now.get(Calendar.DAY_OF_MONTH) + 1
+}
+
+/**
+ * The account and sync block on the Settings screen. Everything here is optional: the app
+ * works signed out, and signing in only adds syncing to his own Supabase project.
+ */
+@Composable
+internal fun AccountSection(chat: ChatViewModel) {
+    val c = LocalContext.current
+    LaunchedEffect(Unit) { chat.refreshCloudNow() }
+    Column(Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.settings_account_title), color = Palette.TextStrong, style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(Space.half))
+        Text(stringResource(R.string.account_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(Space.x1))
+
+        if (!chat.cloudConfigured) {
+            var url by remember { mutableStateOf("") }
+            var key by remember { mutableStateOf("") }
+            val saved = stringResource(R.string.account_project_saved)
+            Field(url, { url = it }, stringResource(R.string.account_url), Modifier.fillMaxWidth())
+            Spacer(Modifier.height(Space.x1))
+            Field(key, { key = it }, stringResource(R.string.account_key), Modifier.fillMaxWidth())
+            Spacer(Modifier.height(Space.x1))
+            Chip(stringResource(R.string.account_save), Palette.Accent) {
+                val err = chat.saveCloudProject(url, key)
+                chat.snack(err ?: saved, if (err == null) SnackKind.Success else SnackKind.Error)
+            }
+        } else if (chat.cloudEmail.isEmpty()) {
+            var email by remember { mutableStateOf("") }
+            var password by remember { mutableStateOf("") }
+            Field(email, { email = it }, stringResource(R.string.account_email), Modifier.fillMaxWidth())
+            Spacer(Modifier.height(Space.x1))
+            Field(password, { password = it }, stringResource(R.string.account_password), Modifier.fillMaxWidth(), password = true)
+            Spacer(Modifier.height(Space.x1))
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
+                Chip(stringResource(R.string.account_sign_in), Palette.Accent) { chat.signInCloud(email, password) }
+                Chip(stringResource(R.string.account_sign_up), Palette.Text) { chat.signUpCloud(email, password) }
+            }
+        } else {
+            Text(stringResource(R.string.account_signed_in_as, chat.cloudEmail), color = Palette.Text, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(Space.x1))
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
+                Chip(
+                    if (chat.cloudBusy) stringResource(R.string.account_syncing) else stringResource(R.string.account_sync_now),
+                    Palette.Accent
+                ) { chat.syncCloud(manual = true) }
+                Chip(stringResource(R.string.account_sign_out), Palette.TextSecondary) { chat.signOutCloud() }
+            }
+            Spacer(Modifier.height(Space.x1))
+            Text(
+                if (chat.cloudLastSync > 0)
+                    stringResource(R.string.account_last_sync, AppLang.dateFormat(c, "d MMM, h:mm a").format(Date(chat.cloudLastSync)))
+                else stringResource(R.string.account_never_synced),
+                color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
 }

@@ -377,6 +377,142 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (handler != null) handler(intent) else ctx().startActivity(intent)
     }
 
+    // ---------------------------------------------------------- cloud account
+
+    var cloudConfigured by mutableStateOf(false)
+        private set
+    var cloudEmail by mutableStateOf("")
+        private set
+    var cloudBusy by mutableStateOf(false)
+        private set
+    var cloudLastSync by mutableStateOf(0L)
+        private set
+
+    private fun cloudPrefs() = getApplication<Application>().getSharedPreferences("offline", Context.MODE_PRIVATE)
+
+    fun refreshCloudNow() {
+        val app = getApplication<Application>()
+        cloudConfigured = Cloud.isConfigured(app)
+        cloudEmail = Cloud.session(app)?.email ?: ""
+        cloudLastSync = cloudPrefs().getLong("cloud_last_sync", 0L)
+    }
+
+    fun saveCloudProject(url: String, key: String): String? {
+        val err = Cloud.save(getApplication(), url, key)
+        refreshCloudNow()
+        return err
+    }
+
+    fun signInCloud(email: String, password: String) {
+        if (cloudBusy) return
+        if (email.isBlank() || password.isEmpty()) {
+            snack(lctx().getString(R.string.account_need_details), SnackKind.Error)
+            return
+        }
+        cloudBusy = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val err = Cloud.signIn(getApplication(), email.trim(), password)
+            withContext(Dispatchers.Main) {
+                cloudBusy = false
+                refreshCloudNow()
+                if (err == null) {
+                    snack(lctx().getString(R.string.account_signed_in_as, cloudEmail), SnackKind.Success)
+                    syncCloud(manual = true)
+                } else {
+                    snack(err, SnackKind.Error)
+                }
+            }
+        }
+    }
+
+    fun signUpCloud(email: String, password: String) {
+        if (cloudBusy) return
+        if (email.isBlank() || password.isEmpty()) {
+            snack(lctx().getString(R.string.account_need_details), SnackKind.Error)
+            return
+        }
+        cloudBusy = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val err = Cloud.signUp(getApplication(), email.trim(), password)
+            withContext(Dispatchers.Main) {
+                cloudBusy = false
+                refreshCloudNow()
+                if (err == null) {
+                    snack(lctx().getString(R.string.account_signed_in_as, cloudEmail), SnackKind.Success)
+                    syncCloud(manual = true)
+                } else {
+                    snack(err, SnackKind.Error)
+                }
+            }
+        }
+    }
+
+    fun signOutCloud() {
+        viewModelScope.launch(Dispatchers.IO) {
+            Cloud.signOut(getApplication())
+            withContext(Dispatchers.Main) {
+                refreshCloudNow()
+                snack(lctx().getString(R.string.account_signed_out), SnackKind.Info)
+            }
+        }
+    }
+
+    /** Syncs the Tasks list with his own project. Local data stays whatever happens. */
+    fun syncCloud(manual: Boolean = false) {
+        if (cloudBusy) return
+        val app = getApplication<Application>()
+        if (!Cloud.isSignedIn(app) || !Cloud.isConfigured(app)) {
+            if (manual) snack(lctx().getString(R.string.account_need_sign_in), SnackKind.Error)
+            return
+        }
+        cloudBusy = true
+        viewModelScope.launch(Dispatchers.IO) {
+            var problem: String? = null
+            try {
+                val (remote, pullError) = Cloud.pullTasks(app)
+                if (remote == null) {
+                    problem = pullError
+                } else {
+                    val book = OfflineStore.lists(app)
+                    val tasks = book.lists["tasks"] ?: ArrayList()
+                    val plan = TaskSync.merge(tasks, remote, System.currentTimeMillis()) {
+                        java.util.UUID.randomUUID().toString()
+                    }
+                    var items = plan.items
+                    val (server, pushError) = Cloud.pushTasks(app, plan.upserts)
+                    if (server == null) {
+                        problem = pushError
+                    } else {
+                        val byId = server.associateBy { it.id }
+                        items = items.map { e ->
+                            byId[e.uuid]?.let { e.copy(dirty = false, updatedAt = it.updatedAt) } ?: e
+                        }
+                    }
+                    val known = Cloud.known(app)
+                    val gone = TaskSync.goneIds(known, items)
+                    if (problem == null && gone.isNotEmpty()) problem = Cloud.markDeleted(app, gone)
+                    if (problem == null) {
+                        book.lists["tasks"] = ArrayList(items)
+                        OfflineStore.saveLists(app, book)
+                        val ids = (known - gone.toSet()) + items.map { it.uuid }
+                        Cloud.setKnown(app, ids.filter { it.isNotEmpty() }.distinct())
+                        cloudPrefs().edit().putLong("cloud_last_sync", System.currentTimeMillis()).apply()
+                    }
+                }
+            } catch (e: Exception) {
+                problem = e.message ?: "Sync failed."
+            }
+            withContext(Dispatchers.Main) {
+                cloudBusy = false
+                refreshCloudNow()
+                when {
+                    problem != null -> snack(problem, SnackKind.Error)
+                    manual -> snack(lctx().getString(R.string.account_synced), SnackKind.Success)
+                }
+            }
+        }
+    }
+
     fun snack(message: String, kind: SnackKind = SnackKind.Info, action: SnackAction? = null, label: String? = null) {
         snacks.trySend(SnackEvent(message, kind, action, label))
     }

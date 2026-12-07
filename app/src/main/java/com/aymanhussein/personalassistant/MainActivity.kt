@@ -190,6 +190,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         chat.onAppStarted()
+        chat.refreshCloudNow()
+        if (Cloud.isSignedIn(this)) chat.syncCloud()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1239,6 +1241,8 @@ private fun SettingsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState)
                     )
                 }
             }
+            Spacer(Modifier.height(Space.x1))
+            AccountSection(chat)
             Spacer(Modifier.height(Space.x1))
             SectionTitle(stringResource(R.string.settings_app_title))
             SettingsAction(AppIcons.SystemUpdate, R.string.menu_check_update) { chat.checkForUpdate(manual = true) }

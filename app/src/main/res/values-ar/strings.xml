@@ -381,4 +381,24 @@
     <string name="budget_common">الأكثر استخدامًا</string>
     <string name="budget_yesterday">إمبارح</string>
     <string name="budget_today_spent">صرفت النهاردة: %1$s</string>
+    <string name="settings_account_title">الحساب والمزامنة</string>
+    <string name="account_help">اختياري. سجّل الدخول تتزامن المهام مع مشروعك على Supabase. البرنامج شغال من غير حساب، ومفيش حاجة على الموبايل بتتمسح لما تسجّل الدخول.</string>
+    <string name="account_url">رابط المشروع</string>
+    <string name="account_key">المفتاح العام</string>
+    <string name="account_save">حفظ المشروع</string>
+    <string name="account_project_saved">تم حفظ المشروع.</string>
+    <string name="account_email">الإيميل</string>
+    <string name="account_password">الباسورد</string>
+    <string name="account_sign_in">تسجيل الدخول</string>
+    <string name="account_sign_up">عمل حساب</string>
+    <string name="account_signed_in_as">مسجّل دخول بـ%1$s</string>
+    <string name="account_syncing">بيزامن...</string>
+    <string name="account_sync_now">زامن دلوقتي</string>
+    <string name="account_sign_out">تسجيل الخروج</string>
+    <string name="account_last_sync">آخر مزامنة: %1$s</string>
+    <string name="account_never_synced">لسه ما اتعملتش مزامنة</string>
+    <string name="account_signed_out">تم تسجيل الخروج.</string>
+    <string name="account_need_sign_in">سجّل الدخول الأول.</string>
+    <string name="account_need_details">اكتب الإيميل والباسورد.</string>
+    <string name="account_synced">تمت المزامنة.</string>
 </resources>
