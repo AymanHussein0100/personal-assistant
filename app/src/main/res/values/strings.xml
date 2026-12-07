@@ -377,7 +377,6 @@
     <string name="budget_expense_add">- Expense</string>
     <string name="budget_i_have">I have...</string>
     <string name="budget_today">Today</string>
-    <string name="budget_week">Week</string>
     <string name="budget_month">Month</string>
     <string name="budget_received">Received</string>
     <string name="budget_spent">Spent</string>
@@ -407,4 +406,5 @@
     <string name="budget_today_total">%1$s today</string>
     <string name="budget_common">Used often</string>
     <string name="budget_yesterday">Yesterday</string>
+    <string name="budget_today_spent">Spent today: %1$s</string>
 </resources>

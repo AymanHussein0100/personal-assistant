@@ -14,8 +14,8 @@ android {
         applicationId = "com.aymanhussein.personalassistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "1.8"
+        versionCode = 19
+        versionName = "1.9"
     }
 
     // CI passes a stable keystore through environment variables (stored as GitHub secrets, never in the repo)
