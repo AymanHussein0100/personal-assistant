@@ -137,6 +137,10 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -157,13 +161,30 @@ class MainActivity : ComponentActivity() {
         chat.openFromNotification(intent)
         chat.checkOnLaunch()
         setContent {
-            AppTheme {
-                androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
-                    ChatScreen(chat)
-                    IntroGate()
+            // The whole interface follows the chosen language: strings, text direction and date formats.
+            val lang = chat.langVersion
+            val base = LocalContext.current
+            val localized = remember(lang) { AppLang.localized(base) }
+            val conf = remember(lang) { localized.resources.configuration }
+            val rtl = remember(lang) { AppLang.isArabic(base) }
+            CompositionLocalProvider(
+                LocalContext provides localized,
+                LocalConfiguration provides conf,
+                LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+            ) {
+                AppTheme {
+                    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+                        ChatScreen(chat)
+                        IntroGate()
+                    }
                 }
             }
         }
+    }
+
+    override fun attachBaseContext(newBase: android.content.Context) {
+        // Start the activity in the language he picked, so activity-level strings match the screens.
+        super.attachBaseContext(AppLang.localized(newBase))
     }
 
     override fun onStart() {
@@ -1195,6 +1216,30 @@ private fun SettingsScreen(chat: ChatViewModel, snackbarHost: SnackbarHostState)
             PermissionsLink(AppIcons.Lock, R.string.permissions_title, R.string.permissions_link_help) { chat.openPermissions() }
             PermissionsLink(AppIcons.Description, R.string.profile_title, R.string.profile_link_help) { chat.openProfile() }
             Spacer(Modifier.height(Space.x1))
+            SectionTitle(stringResource(R.string.settings_language_title))
+            Text(stringResource(R.string.settings_language_help), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            @Suppress("UNUSED_VARIABLE") val langTick = chat.langVersion
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
+                val current = AppLang.setting(context)
+                listOf(
+                    "system" to R.string.lang_system,
+                    "en" to R.string.lang_english,
+                    "ar" to R.string.lang_arabic
+                ).forEach { (key, label) ->
+                    val on = current == key
+                    Text(
+                        stringResource(label),
+                        color = if (on) Color.White else Palette.Text,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (on) Palette.Accent else Palette.SurfaceHigh)
+                            .clickable { chat.setLanguage(key) }
+                            .padding(horizontal = Space.x2, vertical = Space.x1)
+                    )
+                }
+            }
+            Spacer(Modifier.height(Space.x1))
             SectionTitle(stringResource(R.string.settings_app_title))
             SettingsAction(AppIcons.SystemUpdate, R.string.menu_check_update) { chat.checkForUpdate(manual = true) }
             SettingsAction(AppIcons.Notifications, R.string.settings_test_notification) { chat.runNotificationTest() }
@@ -1896,9 +1941,9 @@ private fun DrawerContent(
                 )
             }
 
-            DrawerLink(AppIcons.TaskBox, "Tasks") { chat.openPanel(Screen.Tasks); close() }
-            DrawerLink(AppIcons.Wallet, "Budget") { chat.openPanel(Screen.Budget); close() }
-            DrawerLink(AppIcons.ListIcon, "Lists") { chat.openPanel(Screen.Lists); close() }
+            DrawerLink(AppIcons.TaskBox, stringResource(R.string.drawer_tasks)) { chat.openPanel(Screen.Tasks); close() }
+            DrawerLink(AppIcons.Wallet, stringResource(R.string.drawer_budget)) { chat.openPanel(Screen.Budget); close() }
+            DrawerLink(AppIcons.ListIcon, stringResource(R.string.drawer_lists)) { chat.openPanel(Screen.Lists); close() }
 
             Text(
                 stringResource(R.string.drawer_chats),

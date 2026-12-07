@@ -258,8 +258,22 @@ class ExpenseBook(val items: MutableList<Expense> = ArrayList(), var nextId: Int
 
     fun remove(id: Int): Boolean = items.removeAll { it.id == id }
 
+    /** Puts an entry back, for undoing a delete. */
+    fun restore(e: Expense) {
+        if (items.none { it.id == e.id }) items += e
+    }
+
+    /** Changes an entry in place, keeping its id and its place in the log. */
+    fun update(id: Int, amount: Double, category: String, note: String, at: Long): Boolean {
+        val i = items.indexOfFirst { it.id == id }
+        if (i < 0) return false
+        items[i] = items[i].copy(amount = amount, category = category.ifBlank { "other" }, note = note, at = at)
+        return true
+    }
+
     /** Money received since [since]. */
-    fun income(since: Long): Double = items.filter { it.income && it.at >= since }.sumOf { it.amount }
+    fun income(since: Long, until: Long = Long.MAX_VALUE): Double =
+        items.filter { it.income && it.at >= since && it.at < until }.sumOf { it.amount }
 
     /** What he has now: the balance he set, plus all income, minus all spending. */
     fun balance(): Double = offset + items.filter { it.income }.sumOf { it.amount } - items.filter { !it.income }.sumOf { it.amount }
@@ -272,8 +286,8 @@ class ExpenseBook(val items: MutableList<Expense> = ArrayList(), var nextId: Int
 
     data class Report(val total: Double, val count: Int, val byCategory: List<Pair<String, Double>>)
 
-    fun report(since: Long): Report {
-        val pick = items.filter { !it.income && it.at >= since }
+    fun report(since: Long, until: Long = Long.MAX_VALUE): Report {
+        val pick = items.filter { !it.income && it.at >= since && it.at < until }
         val by = pick.groupBy { CommandParser.normalize(it.category) }
             .map { (_, v) -> v.first().category to v.sumOf { it.amount } }
             .sortedByDescending { it.second }

@@ -2,6 +2,7 @@ package com.aymanhussein.personalassistant
 
 import android.Manifest
 import android.app.Application
+import android.content.Context
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
@@ -212,7 +213,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val id = "t" + now
             val t = ChatThread(
                 id = id,
-                title = firstUser?.text?.trim()?.take(42)?.ifBlank { null } ?: ctx().getString(R.string.thread_untitled),
+                title = firstUser?.text?.trim()?.take(42)?.ifBlank { null } ?: lctx().getString(R.string.thread_untitled),
                 createdAt = now,
                 updatedAt = legacy.lastOrNull()?.timeMillis ?: now,
                 preview = previewOf(legacy)
@@ -235,9 +236,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun previewOf(messages: List<ChatMessage>): String {
         val last = messages.lastOrNull { !it.thinking } ?: return ""
         return when {
-            last.voice != null -> ctx().getString(R.string.preview_voice)
-            last.attachment?.isImage == true -> ctx().getString(R.string.preview_image)
-            last.event != null -> ctx().getString(R.string.preview_event)
+            last.voice != null -> lctx().getString(R.string.preview_voice)
+            last.attachment?.isImage == true -> lctx().getString(R.string.preview_image)
+            last.event != null -> lctx().getString(R.string.preview_event)
             last.text.isNotBlank() -> last.text.trim().replace(Regex("\\s+"), " ").take(70)
             else -> ""
         }
@@ -258,7 +259,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         commit()
         val now = System.currentTimeMillis()
         val id = "t" + now
-        val t = ChatThread(id, ctx().getString(R.string.thread_untitled), now, now)
+        val t = ChatThread(id, lctx().getString(R.string.thread_untitled), now, now)
         threads = (listOf(t) + threads).sortedByDescending { it.updatedAt }
         ThreadsStore.saveThreads(ctx(), threads)
         ThreadsStore.saveMessages(ctx(), id, emptyList())
@@ -290,7 +291,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (clean.isEmpty()) return
         threads = threads.map { if (it.id == id) it.copy(title = clean) else it }
         ThreadsStore.saveThreads(ctx(), threads)
-        snack(ctx().getString(R.string.thread_renamed), SnackKind.Success)
+        snack(lctx().getString(R.string.thread_renamed), SnackKind.Success)
     }
 
     /** Deletes a conversation after the UI asks. Kept in memory so the Snackbar can undo it. */
@@ -317,7 +318,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 newChat()
             }
         }
-        snack(ctx().getString(R.string.thread_deleted), SnackKind.Info, SnackAction.UndoDeleteThread, ctx().getString(R.string.undo))
+        snack(lctx().getString(R.string.thread_deleted), SnackKind.Info, SnackAction.UndoDeleteThread, lctx().getString(R.string.undo))
     }
 
     /** Titles a new conversation from its first message. Only ever fills the placeholder title. */
@@ -325,10 +326,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val id = activeThreadId
         if (id.isEmpty()) return
         val current = threads.firstOrNull { it.id == id } ?: return
-        if (current.title != ctx().getString(R.string.thread_untitled)) return
+        if (current.title != lctx().getString(R.string.thread_untitled)) return
         val title = when {
             text.isNotBlank() -> text.trim().replace(Regex("\\s+"), " ").take(42)
-            att?.isImage == true -> ctx().getString(R.string.preview_image)
+            att?.isImage == true -> lctx().getString(R.string.preview_image)
             att != null -> att.name.take(42)
             else -> return
         }
@@ -358,6 +359,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun ctx(): Application = getApplication()
+
+    /** Strings for the interface: the same context, resolved in the language he picked. */
+    private fun lctx(): Context = AppLang.localized(getApplication())
+
+    /** Bumped whenever the interface language changes, so every screen redraws. */
+    var langVersion by mutableStateOf(0)
+        private set
+
+    fun setLanguage(value: String) {
+        AppLang.set(getApplication(), value)
+        langVersion++
+    }
 
     private fun launch(intent: Intent) {
         val handler = startActivityHandler
@@ -423,7 +436,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         aiHistory.clear()
         stopPlayback()
         ThreadsStore.saveMessages(ctx(), activeThreadId, emptyList())
-        snack(ctx().getString(R.string.snack_chat_cleared), SnackKind.Info, SnackAction.UndoClear, ctx().getString(R.string.undo))
+        snack(lctx().getString(R.string.snack_chat_cleared), SnackKind.Info, SnackAction.UndoClear, lctx().getString(R.string.undo))
     }
 
     private fun undoClear() {
@@ -459,7 +472,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         try {
             launch(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: Exception) {
-            snack(ctx().getString(R.string.snack_no_settings_screen), SnackKind.Error)
+            snack(lctx().getString(R.string.snack_no_settings_screen), SnackKind.Error)
         }
     }
 
@@ -507,13 +520,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun saveProfile(p: Profile) {
         ProfileStore.save(ctx(), p)
         profile = ProfileStore.load(ctx())
-        snack(ctx().getString(R.string.profile_saved), SnackKind.Success)
+        snack(lctx().getString(R.string.profile_saved), SnackKind.Success)
     }
 
     fun clearProfile() {
         ProfileStore.clear(ctx())
         profile = Profile()
-        snack(ctx().getString(R.string.profile_cleared), SnackKind.Info)
+        snack(lctx().getString(R.string.profile_cleared), SnackKind.Info)
     }
 
     fun openAllowlist() {
@@ -542,7 +555,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun stopScreenReading() {
         ScreenReading.service?.disableNow()
         screenReadingOn = false
-        snack(ctx().getString(R.string.snack_screen_stopped), SnackKind.Info)
+        snack(lctx().getString(R.string.snack_screen_stopped), SnackKind.Info)
     }
 
     fun allowedPackages(): Set<String> = ScreenAllowlist.allowed(ctx())
@@ -555,7 +568,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun saveKey(raw: String): Boolean {
         val err = SecureStore.saveKey(ctx(), raw)
         hasKey = SecureStore.hasKey(ctx())
-        if (err == null) snack(ctx().getString(R.string.settings_key_saved), SnackKind.Success)
+        if (err == null) snack(lctx().getString(R.string.settings_key_saved), SnackKind.Success)
         else snack(err, SnackKind.Error)
         return err == null
     }
@@ -564,13 +577,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         SecureStore.clearKey(ctx())
         hasKey = SecureStore.hasKey(ctx())
         aiHistory.clear()
-        snack(ctx().getString(R.string.settings_key_removed), SnackKind.Info)
+        snack(lctx().getString(R.string.settings_key_removed), SnackKind.Info)
     }
 
     fun saveModel(raw: String) {
         val err = SecureStore.saveModel(ctx(), raw)
         model = SecureStore.getModel(ctx())
-        if (err == null) snack(ctx().getString(R.string.settings_model_saved, model), SnackKind.Success)
+        if (err == null) snack(lctx().getString(R.string.settings_model_saved, model), SnackKind.Success)
         else snack(err, SnackKind.Error)
     }
 
@@ -591,10 +604,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun updateMediaConsent(allowed: Boolean) {
         SecureStore.setMediaConsent(ctx(), allowed)
         mediaConsent = allowed
-        snack(ctx().getString(if (allowed) R.string.snack_media_on else R.string.snack_media_off), SnackKind.Info)
+        snack(lctx().getString(if (allowed) R.string.snack_media_on else R.string.snack_media_off), SnackKind.Info)
     }
 
-    fun notifyCopied() = snack(ctx().getString(R.string.snack_copied), SnackKind.Success)
+    fun notifyCopied() = snack(lctx().getString(R.string.snack_copied), SnackKind.Success)
 
     // ---- attachments ----
 
@@ -674,12 +687,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         when {
             att == null -> respond(text)
             att.isImage && !hasKey -> {
-                postAgent(ctx().getString(R.string.media_needs_key_image))
+                postAgent(lctx().getString(R.string.media_needs_key_image))
                 if (text.isNotEmpty()) respond(text)
             }
             att.isImage -> requestMediaSend(msg, voice = false)
             else -> {
-                postAgent(ctx().getString(R.string.file_not_supported))
+                postAgent(lctx().getString(R.string.file_not_supported))
                 if (text.isNotEmpty()) respond(text)
             }
         }
@@ -755,22 +768,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     val i = messages.indexOfFirst { it.id == thinkingId }
                     if (i >= 0 && messages[i].thinking) {
                         val secs = ((System.currentTimeMillis() - startedAt) / 1000).toInt()
-                        val base = label?.takeIf { it.isNotBlank() } ?: ctx().getString(R.string.thinking)
-                        messages[i] = messages[i].copy(text = ctx().getString(R.string.thinking_elapsed, base, secs))
+                        val base = label?.takeIf { it.isNotBlank() } ?: lctx().getString(R.string.thinking)
+                        messages[i] = messages[i].copy(text = lctx().getString(R.string.thinking_elapsed, base, secs))
                     }
                 }
             }
             val (reply, fromAi) = try {
                 block(onText)
             } catch (e: Exception) {
-                ctx().getString(R.string.generic_error) to false
+                lctx().getString(R.string.generic_error) to false
             }
             ticker.cancel()
             val i = messages.indexOfFirst { it.id == thinkingId }
             val m = ChatMessage(thinkingId, reply, fromUser = false, ai = fromAi)
             if (i >= 0) messages[i] = m else messages += m
             commit()
-            if (!appInForeground && fromAi && reply.isNotBlank()) Notify.reply(ctx(), reply, thinkingId)
+            if (!appInForeground && fromAi && reply.isNotBlank()) Notify.reply(lctx(), reply, thinkingId)
         }
     }
 
@@ -812,7 +825,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 result.text to true
             }
             is GeminiResult.Failure -> {
-                if (result.offline) snack(ctx().getString(R.string.snack_no_internet), SnackKind.Error)
+                if (result.offline) snack(lctx().getString(R.string.snack_no_internet), SnackKind.Error)
                 val local = if (media.isEmpty() && text.isNotEmpty()) localReply(text, aiDown = result.message) else result.message
                 local to false
             }
@@ -848,7 +861,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (remember && sendThis) updateMediaConsent(true)
         val msg = messages.firstOrNull { it.id == p.messageId }
         if (sendThis && msg != null) runMedia(msg, p.voice)
-        else postAgent(ctx().getString(R.string.media_kept_local))
+        else postAgent(lctx().getString(R.string.media_kept_local))
     }
 
     private fun runMedia(msg: ChatMessage, voice: Boolean) {
@@ -1146,7 +1159,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelEvent(id: Long) {
         Notify.clearAnswer(ctx())
         setEventState(id, EventState.CANCELLED)
-        postAgent(ctx().getString(R.string.event_cancelled))
+        postAgent(lctx().getString(R.string.event_cancelled))
     }
 
     /** Called when the user taps Add and calendar permission is already granted or was just granted. */
@@ -1159,18 +1172,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             when (r) {
                 is DeviceActions.InsertResult.Added -> {
                     setEventState(id, EventState.ADDED)
-                    postAgent(ctx().getString(R.string.event_added, ev.title, r.calendarName.ifEmpty { "calendar" }))
-                    snack(ctx().getString(R.string.snack_event_added), SnackKind.Success)
+                    postAgent(lctx().getString(R.string.event_added, ev.title, r.calendarName.ifEmpty { "calendar" }))
+                    snack(lctx().getString(R.string.snack_event_added), SnackKind.Success)
                 }
                 is DeviceActions.InsertResult.Failed -> {
                     setEventState(id, EventState.FAILED)
                     when (r.kind) {
                         DeviceActions.InsertResult.FailKind.NO_PERMISSION -> calendarPermissionMissing()
                         DeviceActions.InsertResult.FailKind.NO_CALENDAR ->
-                            openCalendarFallback(ev, ctx().getString(R.string.calendar_none_found))
+                            openCalendarFallback(ev, lctx().getString(R.string.calendar_none_found))
                         DeviceActions.InsertResult.FailKind.READ_ONLY ->
-                            openCalendarFallback(ev, ctx().getString(R.string.calendar_all_read_only))
-                        else -> openCalendarFallback(ev, ctx().getString(R.string.calendar_rejected))
+                            openCalendarFallback(ev, lctx().getString(R.string.calendar_all_read_only))
+                        else -> openCalendarFallback(ev, lctx().getString(R.string.calendar_rejected))
                     }
                 }
             }
@@ -1194,9 +1207,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun openCalendarFallback(ev: EventProposal, reason: String) {
         try {
             launch(DeviceActions.calendarInsertIntent(ev.title, ev.startMillis, ev.durationMin))
-            postAgent(ctx().getString(R.string.event_fallback_opened, reason))
+            postAgent(lctx().getString(R.string.event_fallback_opened, reason))
         } catch (e: Exception) {
-            postAgent(ctx().getString(R.string.event_failed, reason))
+            postAgent(lctx().getString(R.string.event_failed, reason))
         }
     }
 
@@ -1211,7 +1224,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun startRecording(): Boolean {
         if (recording) return true
         if (!recorder.start()) {
-            snack(ctx().getString(R.string.record_failed), SnackKind.Error)
+            snack(lctx().getString(R.string.record_failed), SnackKind.Error)
             return false
         }
         recording = true
@@ -1245,14 +1258,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val held = recorder.elapsedMs
         if (cancel) {
             cancelRecording()
-            snack(ctx().getString(R.string.record_deleted), SnackKind.Info)
+            snack(lctx().getString(R.string.record_deleted), SnackKind.Info)
         } else if (held < 1000) {
             cancelRecording()
-            snack(ctx().getString(R.string.record_hold_hint), SnackKind.Info)
+            snack(lctx().getString(R.string.record_hold_hint), SnackKind.Info)
         } else stopRecordingAndSend()
     }
 
-    fun micAllowed() = snack(ctx().getString(R.string.record_hold_hint), SnackKind.Info)
+    fun micAllowed() = snack(lctx().getString(R.string.record_hold_hint), SnackKind.Info)
 
     fun stopRecordingAndSend() {
         if (!recording) return
@@ -1263,12 +1276,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         tickJob?.cancel()
         val r = recorder.stop()
         if (r == null) {
-            snack(ctx().getString(R.string.record_too_short), SnackKind.Info)
+            snack(lctx().getString(R.string.record_too_short), SnackKind.Info)
             return
         }
         val msg = ChatMessage(ids.incrementAndGet(), "", fromUser = true, voice = VoiceNote(r.first.absolutePath, r.second))
         add(msg)
-        if (hasKey) requestMediaSend(msg, voice = true) else postAgent(ctx().getString(R.string.media_needs_key_voice))
+        if (hasKey) requestMediaSend(msg, voice = true) else postAgent(lctx().getString(R.string.media_needs_key_voice))
     }
 
     fun cancelRecording() {
@@ -1286,7 +1299,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         appInForeground = false
         if (recording) {
             cancelRecording()
-            snack(ctx().getString(R.string.record_cancelled_background), SnackKind.Info)
+            snack(lctx().getString(R.string.record_cancelled_background), SnackKind.Info)
         }
         stopPlayback()
     }
@@ -1307,7 +1320,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             player = p
             playingId = msg.id
         } catch (e: Exception) {
-            snack(ctx().getString(R.string.play_failed), SnackKind.Error)
+            snack(lctx().getString(R.string.play_failed), SnackKind.Error)
         }
     }
 
@@ -1383,7 +1396,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openInstallSettings() {
         if (!Updater.openInstallPermissionSettings(ctx())) {
-            snack(ctx().getString(R.string.update_settings_missing), SnackKind.Error)
+            snack(lctx().getString(R.string.update_settings_missing), SnackKind.Error)
         }
     }
 

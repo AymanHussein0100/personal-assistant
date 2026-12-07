@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +40,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,20 +49,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
-import java.util.Locale
 
-/** The three organiser screens: lists, tasks with optional reminders, and the budget. Everything is stored on the phone. */
+/**
+ * The organiser screens: lists, tasks with optional reminders, and the budget.
+ * Every string goes through resources so the whole screen follows the app language, and every row
+ * uses start/end padding so it mirrors correctly in Arabic.
+ */
 
 private fun money(v: Double) = Nlu2.Eval.format(Math.round(v * 100) / 100.0)
 
-private fun dayTime(at: Long) = SimpleDateFormat("EEE d MMM, h:mm a", Locale.US).format(Date(at))
+private fun dayTime(c: android.content.Context, at: Long) = AppLang.dateFormat(c, "EEE d MMM, h:mm a").format(Date(at))
 
 @Composable
 private fun PanelScaffold(title: String, onBack: () -> Unit, host: SnackbarHostState, content: @Composable ColumnScope.() -> Unit) {
@@ -71,7 +77,7 @@ private fun PanelScaffold(title: String, onBack: () -> Unit, host: SnackbarHostS
                 modifier = Modifier.fillMaxWidth().background(Palette.SurfaceDeep).statusBarsPadding().padding(horizontal = Space.half, vertical = Space.half),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) { Icon(AppIcons.ArrowBack, contentDescription = "Back", tint = Palette.Text) }
+                IconButton(onClick = onBack) { Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.back), tint = Palette.Text) }
                 Text(title, color = Palette.Text, style = MaterialTheme.typography.titleLarge)
             }
         }
@@ -123,21 +129,6 @@ private fun Field(value: String, onChange: (String) -> Unit, hint: String, modif
 }
 
 @Composable
-private fun CheckCircle(done: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(26.dp)
-            .clip(CircleShape)
-            .background(if (done) Palette.Success else Color.Transparent)
-            .border(2.dp, if (done) Palette.Success else Palette.TextSecondary, CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        if (done) Icon(AppIcons.Check, contentDescription = "Done", tint = Color.White, modifier = Modifier.size(16.dp))
-    }
-}
-
-@Composable
 private fun SmallButton(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String, tint: Color = Palette.TextSecondary, onClick: () -> Unit) {
     IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
         Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(22.dp))
@@ -147,6 +138,28 @@ private fun SmallButton(icon: androidx.compose.ui.graphics.vector.ImageVector, d
 @Composable
 private fun Hint(text: String) {
     Text(text, color = Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = Space.x1))
+}
+
+@Composable
+private fun Bar(fraction: Float, color: Color) {
+    Box(modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(Palette.SurfaceHigh)) {
+        Box(modifier = Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(6.dp).clip(CircleShape).background(color))
+    }
+}
+
+@Composable
+private fun Chip(label: String, color: Color, selected: Boolean = false, onClick: () -> Unit) {
+    Text(
+        label,
+        color = if (selected) Color.White else color,
+        style = MaterialTheme.typography.labelLarge,
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (selected) Palette.Accent else Color.Transparent)
+            .border(1.dp, if (selected) Palette.Accent else color, CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = Space.x2, vertical = Space.x1)
+    )
 }
 
 private fun pickDateTime(c: android.content.Context, onPicked: (Long) -> Unit) {
@@ -166,70 +179,131 @@ fun ListsScreen(chat: ChatViewModel, host: SnackbarHostState) {
     val c = LocalContext.current
     var tick by remember { mutableStateOf(0) }
     val book = remember(tick) { OfflineStore.lists(c) }
-    fun save() { OfflineStore.saveLists(c, book); tick++ }
+    fun save() {
+        OfflineStore.saveLists(c, book)
+        tick++
+    }
     var newName by remember { mutableStateOf("") }
+    val showDone = remember { mutableStateMapOf<String, Boolean>() }
 
-    PanelScaffold("Lists", { chat.closePanel() }, host) {
-        val names = book.lists.keys.filter { it != "tasks" }
-        if (names.isEmpty()) Hint("No lists yet. Make one below, or say \"add milk to the list\" in the chat.")
+    PanelScaffold(stringResource(R.string.lists_title), { chat.closePanel() }, host) {
+        val names = book.lists.keys.filter { it != "tasks" && book.lists[it]?.isNotEmpty() == true }
+        if (names.isEmpty()) Hint(stringResource(R.string.lists_empty))
+
         names.forEach { name ->
             val items = book.lists[name].orEmpty()
+            val openIdx = items.indices.filter { !items[it].done }
+            val doneIdx = items.indices.filter { items[it].done }
             var text by remember(name) { mutableStateOf("") }
-            val done = items.count { it.done }
+            val heading = if (name == ListBook.DEFAULT) stringResource(R.string.lists_default_name) else name
+            val expanded = showDone[name] ?: false
+
             Card {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(if (name == ListBook.DEFAULT) "List" else name, color = Palette.TextStrong, style = MaterialTheme.typography.titleMedium)
+                        Text(heading, color = Palette.TextStrong, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            if (items.isEmpty()) "Empty" else "$done of ${items.size} done",
+                            stringResource(R.string.lists_done_of, doneIdx.size, items.size),
                             color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall
                         )
                     }
-                    if (done > 0) TextButton(onClick = {
-                        book.lists[name] = items.filter { !it.done }.toMutableList()
-                        save()
-                    }) { Text("Clear done", color = Palette.Accent) }
-                    SmallButton(AppIcons.Delete, "Delete list", Palette.Danger) { book.lists.remove(name); save() }
-                }
-                if (items.isNotEmpty()) {
-                    Spacer(Modifier.height(Space.x1))
-                    Box(modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(Palette.SurfaceHigh)) {
-                        Box(modifier = Modifier.fillMaxWidth(done.toFloat() / items.size).height(6.dp).clip(CircleShape).background(Palette.Success))
-                    }
-                }
-                items.forEachIndexed { i, e ->
-                    Row(modifier = Modifier.fillMaxWidth().padding(top = Space.x1), verticalAlignment = Alignment.CenterVertically) {
-                        CheckCircle(e.done) {
-                            book.lists[name]!![i] = e.copy(done = !e.done)
+                    if (doneIdx.isNotEmpty()) {
+                        SmallButton(AppIcons.Check, stringResource(R.string.lists_clear_done), Palette.TextSecondary) {
+                            book.lists[name] = items.filter { !it.done }.toMutableList()
                             save()
                         }
-                        Text(
-                            e.text,
-                            color = if (e.done) Palette.TextSecondary else Palette.Text,
-                            style = MaterialTheme.typography.bodyLarge,
-                            textDecoration = if (e.done) TextDecoration.LineThrough else null,
-                            modifier = Modifier.weight(1f).padding(horizontal = Space.x1)
-                        )
-                        SmallButton(AppIcons.Close, "Remove item") { book.lists[name]!!.removeAt(i); save() }
+                    }
+                    SmallButton(AppIcons.Delete, stringResource(R.string.lists_delete_list), Palette.Danger) {
+                        book.lists.remove(name)
+                        save()
                     }
                 }
-                Row(modifier = Modifier.fillMaxWidth().padding(top = Space.x2), verticalAlignment = Alignment.CenterVertically) {
-                    Field(text, { text = it }, "Add item", Modifier.weight(1f))
-                    Spacer(Modifier.width(Space.x1))
-                    SmallButton(AppIcons.Add, "Add", Palette.Accent) {
-                        if (text.isNotBlank()) { book.add(name, listOf(text.trim())); text = ""; save() }
+                Spacer(Modifier.height(Space.x1))
+                Bar(if (items.isEmpty()) 0f else doneIdx.size.toFloat() / items.size, Palette.Success)
+
+                openIdx.forEach { i ->
+                    val e = items[i]
+                    Row(modifier = Modifier.fillMaxWidth().padding(top = Space.half), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = false,
+                            onCheckedChange = {
+                                book.lists[name]!![i] = e.copy(done = true)
+                                save()
+                            },
+                            colors = CheckboxDefaults.colors(checkedColor = Palette.Success, uncheckedColor = Palette.TextSecondary)
+                        )
+                        Text(
+                            e.text,
+                            color = Palette.Text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f).padding(end = Space.x1)
+                        )
+                        SmallButton(AppIcons.Close, stringResource(R.string.lists_remove_item)) {
+                            book.lists[name]!!.removeAt(i)
+                            save()
+                        }
+                    }
+                }
+
+                if (doneIdx.isNotEmpty()) {
+                    TextButton(onClick = { showDone[name] = !expanded }) {
+                        Text(
+                            stringResource(if (expanded) R.string.lists_hide_done else R.string.lists_show_done, doneIdx.size),
+                            color = Palette.Accent, style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                    if (expanded) doneIdx.forEach { i ->
+                        val e = items[i]
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = true,
+                                onCheckedChange = {
+                                    book.lists[name]!![i] = e.copy(done = false)
+                                    save()
+                                },
+                                colors = CheckboxDefaults.colors(checkedColor = Palette.Success, uncheckedColor = Palette.TextSecondary)
+                            )
+                            Text(
+                                e.text,
+                                color = Palette.TextSecondary,
+                                style = MaterialTheme.typography.bodyLarge,
+                                textDecoration = TextDecoration.LineThrough,
+                                modifier = Modifier.weight(1f).padding(end = Space.x1)
+                            )
+                            SmallButton(AppIcons.Close, stringResource(R.string.lists_remove_item)) {
+                                book.lists[name]!!.removeAt(i)
+                                save()
+                            }
+                        }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth().padding(top = Space.x1), verticalAlignment = Alignment.CenterVertically) {
+                    Field(text, { text = it }, stringResource(R.string.lists_add_hint), Modifier.weight(1f))
+                    Spacer(Modifier.width(Space.half))
+                    SmallButton(AppIcons.Add, stringResource(R.string.lists_add_hint), Palette.Accent) {
+                        if (text.isNotBlank()) {
+                            book.add(name, listOf(text.trim()))
+                            text = ""
+                            save()
+                        }
                     }
                 }
             }
         }
+
         Card {
-            Text("New list", color = Palette.TextStrong, style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.lists_new), color = Palette.TextStrong, style = MaterialTheme.typography.titleMedium)
             Row(modifier = Modifier.fillMaxWidth().padding(top = Space.x1), verticalAlignment = Alignment.CenterVertically) {
-                Field(newName, { newName = it }, "Name, for example Groceries", Modifier.weight(1f))
-                Spacer(Modifier.width(Space.x1))
-                SmallButton(AppIcons.Add, "Create", Palette.Accent) {
+                Field(newName, { newName = it }, stringResource(R.string.lists_name_hint), Modifier.weight(1f))
+                Spacer(Modifier.width(Space.half))
+                SmallButton(AppIcons.Add, stringResource(R.string.lists_create), Palette.Accent) {
                     val n = newName.trim()
-                    if (n.isNotEmpty() && !n.equals("tasks", true)) { book.lists.getOrPut(n) { ArrayList() }; newName = ""; save() }
+                    if (n.isNotEmpty() && !n.equals("tasks", true)) {
+                        book.lists.getOrPut(n) { ArrayList() }
+                        newName = ""
+                        save()
+                    }
                 }
             }
         }
@@ -244,41 +318,51 @@ fun TasksScreen(chat: ChatViewModel, host: SnackbarHostState) {
     var tick by remember { mutableStateOf(0) }
     val book = remember(tick) { OfflineStore.lists(c) }
     val tasks = book.lists.getOrPut("tasks") { ArrayList() }
-    fun save() { OfflineStore.saveLists(c, book); tick++ }
+    fun save() {
+        OfflineStore.saveLists(c, book)
+        tick++
+    }
     var text by remember { mutableStateOf("") }
     var pendingAt by remember { mutableStateOf(0L) }
+    val lc = AppLang.localized(c)
 
-    /** Gives task [i] a reminder at [at], replacing any it had. */
     fun attach(i: Int, at: Long) {
-        if (at <= System.currentTimeMillis()) { chat.snack("Pick a time in the future.", SnackKind.Error); return }
+        if (at <= System.currentTimeMillis()) {
+            chat.snack(lc.getString(R.string.tasks_pick_future), SnackKind.Error)
+            return
+        }
         val e = tasks[i]
         Offline.dropReminder(c, e)
         val rid = Offline.linkReminder(c, at, e.text)
         if (rid == null) {
             tasks[i] = e.copy(at = 0, rid = 0)
-            chat.snack("Android would not schedule that reminder.", SnackKind.Error)
+            chat.snack(lc.getString(R.string.tasks_no_schedule), SnackKind.Error)
         } else {
             tasks[i] = e.copy(at = at, rid = rid)
             if (!ReminderReceiver.canPostNotifications(c)) chat.permissionRequests.trySend(PermissionRequest.Notifications)
-            else chat.snack("Reminder set for " + dayTime(at), SnackKind.Success)
+            else chat.snack(lc.getString(R.string.tasks_reminder_set, dayTime(c, at)), SnackKind.Success)
         }
         save()
     }
 
-    PanelScaffold("Tasks", { chat.closePanel() }, host) {
+    PanelScaffold(stringResource(R.string.tasks_title), { chat.closePanel() }, host) {
         val open = tasks.count { !it.done }
         val doneN = tasks.size - open
         Card {
             Text(
-                if (tasks.isEmpty()) "Nothing to do" else "$open to do" + if (doneN > 0) ", $doneN done" else "",
+                when {
+                    tasks.isEmpty() -> stringResource(R.string.tasks_nothing)
+                    doneN > 0 -> stringResource(R.string.tasks_summary_done, open, doneN)
+                    else -> stringResource(R.string.tasks_summary, open)
+                },
                 color = Palette.TextStrong, style = MaterialTheme.typography.titleMedium
             )
             Row(modifier = Modifier.fillMaxWidth().padding(top = Space.x1), verticalAlignment = Alignment.CenterVertically) {
-                Field(text, { text = it }, "New task", Modifier.weight(1f))
-                SmallButton(AppIcons.Alarm, "Add a reminder time", if (pendingAt > 0) Palette.Accent else Palette.TextSecondary) {
+                Field(text, { text = it }, stringResource(R.string.tasks_new_hint), Modifier.weight(1f))
+                SmallButton(AppIcons.Alarm, stringResource(R.string.tasks_add_reminder), if (pendingAt > 0) Palette.Accent else Palette.TextSecondary) {
                     pickDateTime(c) { pendingAt = it }
                 }
-                SmallButton(AppIcons.Add, "Add task", Palette.Accent) {
+                SmallButton(AppIcons.Add, stringResource(R.string.tasks_add), Palette.Accent) {
                     val t = text.trim()
                     if (t.isNotEmpty() && book.addTask(t)) {
                         val idx = tasks.lastIndex
@@ -296,24 +380,30 @@ fun TasksScreen(chat: ChatViewModel, host: SnackbarHostState) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(AppIcons.Alarm, contentDescription = null, tint = Palette.Accent, modifier = Modifier.size(16.dp))
-                    Text(dayTime(pendingAt), color = Palette.Text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = Space.x1))
-                    Icon(AppIcons.Close, contentDescription = "Remove time", tint = Palette.TextSecondary, modifier = Modifier.size(14.dp))
+                    Text(dayTime(c, pendingAt), color = Palette.Text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = Space.x1))
+                    Icon(AppIcons.Close, contentDescription = stringResource(R.string.tasks_remove_time), tint = Palette.TextSecondary, modifier = Modifier.size(14.dp))
                 }
             }
         }
-        if (tasks.isEmpty()) Hint("Add a task above. Tap the alarm icon first to attach a reminder. You can also say \"add task call dad at 5 pm\" in the chat.")
+        if (tasks.isEmpty()) Hint(stringResource(R.string.tasks_empty))
 
         val order = tasks.withIndex().sortedWith(compareBy({ it.value.done }, { if (it.value.at > 0) it.value.at else Long.MAX_VALUE }))
         order.forEach { (i, e) ->
             val overdue = e.at > 0 && !e.done && e.at < System.currentTimeMillis()
             Card {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CheckCircle(e.done) {
-                        if (!e.done) { Offline.dropReminder(c, e); tasks[i] = e.copy(done = true, at = 0, rid = 0) }
-                        else tasks[i] = e.copy(done = false)
-                        save()
-                    }
-                    Column(modifier = Modifier.weight(1f).padding(horizontal = Space.x1)) {
+                    Checkbox(
+                        checked = e.done,
+                        onCheckedChange = {
+                            if (!e.done) {
+                                Offline.dropReminder(c, e)
+                                tasks[i] = e.copy(done = true, at = 0, rid = 0)
+                            } else tasks[i] = e.copy(done = false)
+                            save()
+                        },
+                        colors = CheckboxDefaults.colors(checkedColor = Palette.Success, uncheckedColor = Palette.TextSecondary)
+                    )
+                    Column(modifier = Modifier.weight(1f).padding(end = Space.x1)) {
                         Text(
                             e.text,
                             color = if (e.done) Palette.TextSecondary else Palette.Text,
@@ -324,21 +414,27 @@ fun TasksScreen(chat: ChatViewModel, host: SnackbarHostState) {
                         if (e.at > 0 && !e.done) Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(AppIcons.Alarm, contentDescription = null, tint = if (overdue) Palette.Danger else Palette.Accent, modifier = Modifier.size(14.dp))
                             Text(
-                                (if (overdue) "Was " else "") + dayTime(e.at),
+                                if (overdue) stringResource(R.string.tasks_was, dayTime(c, e.at)) else dayTime(c, e.at),
                                 color = if (overdue) Palette.Danger else Palette.TextSecondary,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(start = 4.dp)
                             )
                         }
                     }
-                    if (!e.done) SmallButton(AppIcons.Alarm, if (e.at > 0) "Change reminder" else "Add reminder", if (e.at > 0) Palette.Accent else Palette.TextSecondary) {
-                        pickDateTime(c) { attach(i, it) }
+                    if (!e.done) SmallButton(
+                        AppIcons.Alarm,
+                        stringResource(if (e.at > 0) R.string.tasks_change_reminder else R.string.tasks_add_reminder),
+                        if (e.at > 0) Palette.Accent else Palette.TextSecondary
+                    ) { pickDateTime(c) { attach(i, it) } }
+                    if (!e.done && e.at > 0) SmallButton(AppIcons.Close, stringResource(R.string.tasks_remove_reminder)) {
+                        Offline.dropReminder(c, e)
+                        tasks[i] = e.copy(at = 0, rid = 0)
+                        save()
                     }
-                    if (!e.done && e.at > 0) SmallButton(AppIcons.Close, "Remove reminder") {
-                        Offline.dropReminder(c, e); tasks[i] = e.copy(at = 0, rid = 0); save()
-                    }
-                    SmallButton(AppIcons.Delete, "Delete task", Palette.Danger) {
-                        Offline.dropReminder(c, e); tasks.removeAt(i); save()
+                    SmallButton(AppIcons.Delete, stringResource(R.string.tasks_delete), Palette.Danger) {
+                        Offline.dropReminder(c, e)
+                        tasks.removeAt(i)
+                        save()
                     }
                 }
             }
@@ -353,140 +449,315 @@ fun BudgetScreen(chat: ChatViewModel, host: SnackbarHostState) {
     val c = LocalContext.current
     var tick by remember { mutableStateOf(0) }
     val book = remember(tick) { OfflineStore.expenses(c) }
-    fun save() { OfflineStore.saveExpenses(c, book); tick++ }
+    fun save() {
+        OfflineStore.saveExpenses(c, book)
+        tick++
+    }
+    var monthOffset by remember { mutableStateOf(0) }
     var period by remember { mutableStateOf("month") }
-    var dialog by remember { mutableStateOf<String?>(null) } // "income", "expense" or "balance"
+    var dialog by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf<Expense?>(null) }
+    var deleted by remember { mutableStateOf<Expense?>(null) }
 
-    val now = Calendar.getInstance()
-    val since = Nlu2.periodStart(period, now)
-    val report = book.report(since)
-    val received = book.income(since)
+    val monthStart = monthStart(monthOffset)
+    val monthEnd = monthEnd(monthOffset)
+    val currentMonth = monthOffset == 0
+    val effective = if (currentMonth) period else "month"
+    val since = if (effective == "month") monthStart else Nlu2.periodStart(effective, Calendar.getInstance())
+    val until = if (effective == "month") monthEnd else Long.MAX_VALUE
+    val report = book.report(since, until)
+    val received = book.income(since, until)
 
-    PanelScaffold("Budget", { chat.closePanel() }, host) {
+    val monthTotal = book.report(monthStart, monthEnd).total
+    val monthIncome = book.income(monthStart, monthEnd)
+    val left = if (book.hasBudget()) book.balance() else monthIncome - monthTotal
+    val daysLeft = daysLeftInMonth()
+
+    // The categories he uses most, offered as one-tap choices when adding a new expense.
+    val common = book.items.filter { !it.income }
+        .groupBy { CommandParser.normalize(it.category) }
+        .entries.sortedByDescending { it.value.size }.take(4)
+        .map { it.value.first().category }
+
+    PanelScaffold(stringResource(R.string.budget_title), { chat.closePanel() }, host) {
         Card {
-            Text("Balance", color = Palette.TextSecondary, style = MaterialTheme.typography.labelMedium)
+            Text(stringResource(R.string.budget_balance), color = Palette.TextSecondary, style = MaterialTheme.typography.labelMedium)
             Text(
-                if (book.hasBudget()) money(book.balance()) + " EGP" else "Not set",
-                color = if (book.balance() < 0) Palette.Danger else Palette.TextStrong,
+                if (book.hasBudget()) money(book.balance()) + " EGP" else stringResource(R.string.budget_not_set),
+                color = if (book.hasBudget() && book.balance() < 0) Palette.Danger else Palette.TextStrong,
                 style = MaterialTheme.typography.headlineMedium
             )
             Text(
-                if (book.hasBudget()) "Set from what you have, then income and spending move it." else "Tell me what you have now, or log income.",
+                stringResource(if (book.hasBudget()) R.string.budget_help_set else R.string.budget_help_unset),
                 color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall
             )
             Row(modifier = Modifier.padding(top = Space.x1), horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
-                ActionChip("+ Income", Palette.Success) { dialog = "income" }
-                ActionChip("- Expense", Palette.Danger) { dialog = "expense" }
-                ActionChip("I have...", Palette.Accent) { dialog = "balance" }
+                Chip(stringResource(R.string.budget_income_add), Palette.Success) { dialog = "income" }
+                Chip(stringResource(R.string.budget_expense_add), Palette.Danger) { dialog = "expense" }
+                Chip(stringResource(R.string.budget_i_have), Palette.Accent) { dialog = "balance" }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
-            listOf("today" to "Today", "week" to "Week", "month" to "Month").forEach { (k, label) ->
+
+        if (book.hasBudget() || book.items.isNotEmpty()) {
+            Card {
+                Text(stringResource(R.string.budget_left), color = Palette.TextSecondary, style = MaterialTheme.typography.labelMedium)
                 Text(
-                    label,
-                    color = if (period == k) Color.White else Palette.Text,
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.clip(CircleShape).background(if (period == k) Palette.Accent else Palette.SurfaceHigh)
-                        .clickable { period = k }.padding(horizontal = Space.x2, vertical = Space.x1)
+                    if (left > 0) money(left) + " EGP" else stringResource(R.string.budget_left_none),
+                    color = if (left > 0) Palette.TextStrong else Palette.Danger,
+                    style = MaterialTheme.typography.headlineSmall
                 )
+                if (left > 0 && daysLeft > 0) {
+                    Text(
+                        stringResource(R.string.budget_left_per_day, money(left / daysLeft), daysLeft),
+                        color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(Modifier.height(Space.x1))
+                    val spentShare = if (monthIncome > 0) (monthTotal / monthIncome).toFloat() else if (book.hasBudget()) 0.5f else 0f
+                    Bar(1f - spentShare.coerceIn(0f, 1f), if (spentShare > 0.85f) Palette.Danger else Palette.Success)
+                }
             }
         }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SmallButton(AppIcons.ArrowBack, stringResource(R.string.budget_prev_month)) { monthOffset-- }
+            Text(
+                AppLang.dateFormat(c, "MMMM yyyy").format(Date(monthStart)),
+                color = Palette.TextStrong, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f)
+            )
+            if (!currentMonth) SmallButton(AppIcons.ChevronRight, stringResource(R.string.budget_next_month)) { monthOffset++ }
+        }
+        if (currentMonth) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
+                listOf("today" to R.string.budget_today, "week" to R.string.budget_week, "month" to R.string.budget_month).forEach { (k, label) ->
+                    Chip(stringResource(label), Palette.Text) { period = k }
+                }
+            }
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(Space.x1)) {
             Card(Modifier.weight(1f)) {
-                Text("Received", color = Palette.TextSecondary, style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.budget_received), color = Palette.TextSecondary, style = MaterialTheme.typography.labelMedium)
                 Text(money(received), color = Palette.Success, style = MaterialTheme.typography.titleLarge)
             }
             Card(Modifier.weight(1f)) {
-                Text("Spent", color = Palette.TextSecondary, style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.budget_spent), color = Palette.TextSecondary, style = MaterialTheme.typography.labelMedium)
                 Text(money(report.total), color = Palette.Danger, style = MaterialTheme.typography.titleLarge)
             }
         }
+
         Card {
-            Text("Spending by category", color = Palette.TextStrong, style = MaterialTheme.typography.titleMedium)
-            if (report.byCategory.isEmpty()) Hint("Nothing spent in this period. Say \"spent 50 transport\" in the chat or tap - Expense.")
+            Text(stringResource(R.string.budget_by_category), color = Palette.TextStrong, style = MaterialTheme.typography.titleMedium)
+            if (report.byCategory.isEmpty()) Hint(stringResource(R.string.budget_none_spent))
             val top = report.byCategory.maxOfOrNull { it.second } ?: 1.0
             report.byCategory.forEach { (cat, amount) ->
                 Column(modifier = Modifier.padding(top = Space.x1)) {
                     Row {
                         Text(cat, color = Palette.Text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        Text(money(amount) + if (report.total > 0) "  " + Math.round(amount / report.total * 100) + "%" else "", color = Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            money(amount) + if (report.total > 0) "  " + Math.round(amount / report.total * 100) + "%" else "",
+                            color = Palette.TextSecondary, style = MaterialTheme.typography.bodyMedium
+                        )
                     }
-                    Box(modifier = Modifier.padding(top = 4.dp).fillMaxWidth().height(8.dp).clip(CircleShape).background(Palette.SurfaceHigh)) {
-                        Box(modifier = Modifier.fillMaxWidth((amount / top).toFloat().coerceIn(0.02f, 1f)).height(8.dp).clip(CircleShape).background(Palette.Accent))
-                    }
+                    Spacer(Modifier.height(4.dp))
+                    Bar((amount / top).toFloat(), Palette.Accent)
                 }
             }
         }
+
+        deleted?.let { gone ->
+            Card {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.budget_deleted, money(gone.amount)),
+                        color = Palette.Text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = {
+                        book.restore(gone)
+                        deleted = null
+                        save()
+                    }) { Text(stringResource(R.string.undo), color = Palette.Accent) }
+                }
+            }
+        }
+
         Card {
-            Text("Recent", color = Palette.TextStrong, style = MaterialTheme.typography.titleMedium)
-            val recent = book.items.sortedByDescending { it.id }.take(15)
-            if (recent.isEmpty()) Hint("No entries yet.")
+            Text(stringResource(R.string.budget_recent), color = Palette.TextStrong, style = MaterialTheme.typography.titleMedium)
+            val recent = book.items.sortedByDescending { it.at }.take(40)
+            if (recent.isEmpty()) Hint(stringResource(R.string.budget_no_entries))
+            var lastDay = ""
             recent.forEach { e ->
+                val day = AppLang.dateFormat(c, "yyyyMMdd").format(Date(e.at))
+                if (day != lastDay) {
+                    lastDay = day
+                    val dayTotal = book.items.filter { !it.income && AppLang.dateFormat(c, "yyyyMMdd").format(Date(it.at)) == day }.sumOf { it.amount }
+                    Row(modifier = Modifier.fillMaxWidth().padding(top = Space.x2), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            dayHeading(c, e.at),
+                            color = Palette.TextStrong, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f)
+                        )
+                        if (dayTotal > 0) Text(stringResource(R.string.budget_today_total, money(dayTotal)), color = Palette.TextSecondary, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
                 Row(modifier = Modifier.fillMaxWidth().padding(top = Space.half), verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text((e.category + if (e.note.isNotBlank()) " " + e.note else "").trim(), color = Palette.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(SimpleDateFormat("d MMM, h:mm a", Locale.US).format(Date(e.at)), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                    Column(modifier = Modifier.weight(1f).clickable { editing = e }) {
+                        Text(
+                            (e.category + if (e.note.isNotBlank()) " " + e.note else "").trim(),
+                            color = Palette.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            AppLang.dateFormat(c, "h:mm a").format(Date(e.at)),
+                            color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall
+                        )
                     }
                     Text(
                         (if (e.income) "+" else "-") + money(e.amount),
                         color = if (e.income) Palette.Success else Palette.Danger,
                         style = MaterialTheme.typography.bodyMedium
                     )
-                    SmallButton(AppIcons.Close, "Delete entry") { book.remove(e.id); save() }
+                    SmallButton(AppIcons.Delete, stringResource(R.string.budget_delete_entry)) {
+                        book.remove(e.id)
+                        deleted = e
+                        save()
+                    }
                 }
             }
         }
-        Text("Amounts are in Egyptian pounds and stay on this phone.", color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+        Text(stringResource(R.string.budget_local_note), color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
     }
 
-    dialog?.let { kind ->
-        var amount by remember(kind) { mutableStateOf("") }
-        var label by remember(kind) { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { dialog = null },
-            containerColor = Palette.Surface,
-            shape = RoundedCornerShape(24.dp),
-            title = {
-                Text(
-                    when (kind) { "income" -> "Money received"; "expense" -> "Money spent"; else -> "What do you have now?" },
-                    color = Palette.Text, style = MaterialTheme.typography.titleMedium
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(Space.x1)) {
-                    Field(amount, { amount = it }, "Amount in EGP", Modifier.fillMaxWidth(), number = true)
-                    if (kind != "balance") Field(label, { label = it }, if (kind == "income") "From, for example salary" else "Category, for example food", Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val v = amount.replace(',', '.').toDoubleOrNull()
-                    if (v == null || (v <= 0 && kind != "balance")) {
-                        chat.snack("Type an amount.", SnackKind.Error)
-                    } else {
-                        val first = label.trim().split(" ").firstOrNull().orEmpty().lowercase()
-                        val rest = label.trim().split(" ").drop(1).joinToString(" ")
-                        when (kind) {
-                            "income" -> book.addIncome(v, label.trim(), System.currentTimeMillis())
-                            "expense" -> book.add(v, first, rest, System.currentTimeMillis())
-                            else -> book.setBalance(v)
-                        }
-                        dialog = null
-                        save()
-                    }
-                }) { Text("Save", color = Palette.Accent) }
-            },
-            dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel", color = Palette.TextSecondary) } }
+    when (dialog) {
+        "balance" -> BalanceDialog(
+            onDismiss = { dialog = null },
+            onSave = { v ->
+                book.setBalance(v)
+                dialog = null
+                save()
+            }
+        )
+        "income", "expense" -> EntryDialog(
+            title = stringResource(if (dialog == "income") R.string.budget_dialog_income else R.string.budget_dialog_expense),
+            income = dialog == "income",
+            initial = null,
+            common = if (dialog == "expense") common else emptyList(),
+            onDismiss = { dialog = null },
+            onSave = { amount, category, note ->
+                if (dialog == "income") book.addIncome(amount, category, System.currentTimeMillis())
+                else book.add(amount, category, note, System.currentTimeMillis())
+                dialog = null
+                save()
+            }
+        )
+    }
+
+    editing?.let { e ->
+        EntryDialog(
+            title = stringResource(R.string.budget_edit_title),
+            income = e.income,
+            initial = e,
+            common = if (e.income) emptyList() else common,
+            onDismiss = { editing = null },
+            onSave = { amount, category, note ->
+                book.update(e.id, amount, category, note, e.at)
+                editing = null
+                save()
+            }
         )
     }
 }
 
 @Composable
-private fun ActionChip(label: String, color: Color, onClick: () -> Unit) {
-    Text(
-        label,
-        color = color,
-        style = MaterialTheme.typography.labelLarge,
-        modifier = Modifier.clip(CircleShape).border(1.dp, color, CircleShape).clickable(onClick = onClick).padding(horizontal = Space.x2, vertical = Space.x1)
+private fun BalanceDialog(onDismiss: () -> Unit, onSave: (Double) -> Unit) {
+    var amount by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.Surface,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text(stringResource(R.string.budget_dialog_balance), color = Palette.Text, style = MaterialTheme.typography.titleMedium) },
+        text = { Field(amount, { amount = it }, stringResource(R.string.budget_amount), Modifier.fillMaxWidth(), number = true) },
+        confirmButton = {
+            TextButton(onClick = { parseAmount(amount)?.let(onSave) }) {
+                Text(stringResource(R.string.budget_save), color = Palette.Accent)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.event_cancel), color = Palette.TextSecondary) } }
     )
+}
+
+private fun parseAmount(raw: String): Double? {
+    val v = raw.trim().replace(',', '.').toDoubleOrNull() ?: return null
+    return if (v < 0) null else v
+}
+
+@Composable
+private fun dayHeading(c: android.content.Context, at: Long): String {
+    val day = AppLang.dateFormat(c, "yyyyMMdd").format(Date(at))
+    val today = AppLang.dateFormat(c, "yyyyMMdd").format(Date())
+    val yesterday = AppLang.dateFormat(c, "yyyyMMdd").format(Date(System.currentTimeMillis() - 86_400_000L))
+    return when (day) {
+        today -> stringResource(R.string.budget_today)
+        yesterday -> stringResource(R.string.budget_yesterday)
+        else -> AppLang.dateFormat(c, "EEE d MMM").format(Date(at))
+    }
+}
+
+@Composable
+private fun EntryDialog(
+    title: String,
+    income: Boolean,
+    initial: Expense?,
+    common: List<String>,
+    onDismiss: () -> Unit,
+    onSave: (Double, String, String) -> Unit
+) {
+    var amount by remember(initial) { mutableStateOf(initial?.let { money(it.amount) } ?: "") }
+    var category by remember(initial) { mutableStateOf(initial?.category ?: "") }
+    var note by remember(initial) { mutableStateOf(initial?.note ?: "") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.Surface,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text(title, color = Palette.Text, style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.x1)) {
+                Field(amount, { amount = it }, stringResource(R.string.budget_amount), Modifier.fillMaxWidth(), number = true)
+                Field(
+                    category, { category = it },
+                    stringResource(if (income) R.string.budget_from_hint else R.string.budget_category_hint),
+                    Modifier.fillMaxWidth()
+                )
+                if (!income) Field(note, { note = it }, stringResource(R.string.budget_note_hint), Modifier.fillMaxWidth())
+                if (common.isNotEmpty()) {
+                    Text(stringResource(R.string.budget_common), color = Palette.TextSecondary, style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.half)) {
+                        common.take(3).forEach { cat -> Chip(cat, Palette.Accent) { category = cat } }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val v = parseAmount(amount) ?: return@TextButton
+                if (v <= 0 && !income) return@TextButton
+                onSave(v, category.trim(), note.trim())
+            }) { Text(stringResource(R.string.budget_save), color = Palette.Accent) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.event_cancel), color = Palette.TextSecondary) } }
+    )
+}
+
+private fun monthStart(offset: Int): Long = (Calendar.getInstance().apply {
+    set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    add(Calendar.MONTH, offset)
+}).timeInMillis
+
+private fun monthEnd(offset: Int): Long = (Calendar.getInstance().apply {
+    set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    add(Calendar.MONTH, offset + 1)
+}).timeInMillis
+
+/** Days left in this month, counting today. */
+private fun daysLeftInMonth(): Int {
+    val now = Calendar.getInstance()
+    val last = (now.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH)) }
+    return last.get(Calendar.DAY_OF_MONTH) - now.get(Calendar.DAY_OF_MONTH) + 1
 }
