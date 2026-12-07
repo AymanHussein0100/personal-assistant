@@ -181,9 +181,11 @@ class Nlu2Test {
         assertEquals(15, r.lead); assertEquals(20, at(r.at).get(Calendar.HOUR_OF_DAY)); assertEquals(45, at(r.at).get(Calendar.MINUTE))
     }
 
-    @Test fun eventTooLateTodayRollsToTomorrow() {
+    @Test fun eventTooLateTodayIsRefusedNotSilentlyMoved() {
+        // 8:50 pm, event at 9 pm, 15 minutes before it has already gone by.
         val late = Calendar.getInstance().apply { clear(); set(2026, Calendar.DECEMBER, 4, 20, 50, 0) }
-        val r = Nlu.parse("remind me 15 minutes before 9 pm to join", late) as Local.Remind
-        assertEquals(5, at(r.at).get(Calendar.DAY_OF_MONTH))
+        val r = Nlu.parse("remind me 15 minutes before 9 pm to join", late)
+        assertTrue(r is Local.RemindPast)
+        assertEquals(15, (r as Local.RemindPast).lead)
     }
 }

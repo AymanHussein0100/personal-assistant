@@ -12,9 +12,16 @@ sealed class Local {
     data class Alarm(val hour: Int, val minute: Int, val guessed: Boolean, val days: List<Int> = emptyList()) : Local()
     object AlarmNoTime : Local()
 
-    /** [repeat] is "" for once, "daily", "weekly:<Calendar day>" or "every:<minutes>". */
+    /**
+     * [repeat] is "" for once, "daily", "weekly:<Calendar day>" or "every:<minutes>". [lead] is how many minutes
+     * from the event the reminder sits: positive before it, negative after it, 0 when it is the event itself.
+     */
     data class Remind(val text: String, val at: Long, val repeat: String, val guessed: Boolean, val lead: Int = 0) : Local()
     data class RemindNoTime(val text: String) : Local()
+    /** "5 minutes before" with no event time anywhere: [offset] is the phrase he used, for the reply. */
+    data class RemindNoBaseTime(val offset: String) : Local()
+    /** The event is closer than the offset, so the reminder time would already have gone by. */
+    data class RemindPast(val text: String, val eventAt: Long, val lead: Int) : Local()
     object ListReminders : Local()
     data class CancelReminder(val number: Int?, val all: Boolean) : Local()
 
@@ -425,21 +432,27 @@ object Nlu {
         val eventPhrase = Nlu2.isEventPhrase(s)
         if (s.take(remindWords) == null) return null
 
-        var lead = Nlu2.takeLead(s) ?: 0
-        if (lead == 0 && eventPhrase) lead = 15
         val repeat = takeRepeat(s)
         var secs: Int? = null
         var clock: Clock? = null
         var day: Int? = null
+        var lead = 0
         if (repeat == null || !repeat.startsWith("every:")) {
             // A clock time first, so "at 5 pm" is not mistaken for a length of time, and so "tonight" still
             // tells the clock it is the evening before the day word is cut out.
             clock = takeClock(s, now)
             day = takeDayOffset(s, now)
-            if (clock == null && repeat == null) secs = takeDuration(s)
-            if (clock == null && day == null && repeat == null && secs == null) {
-                // nothing about time at all
+            // The offset is read after the clock, so "قبل الساعة 3 بـ5 دقايق" still finds its amount once the
+            // time itself has been taken out. An offset only ever moves the event time; on its own it is not a
+            // delay from now unless he said "after" with nothing to point at.
+            val offset = Nlu2.takeOffset(s)
+            when {
+                offset != null && clock != null -> lead = if (offset.after) -offset.minutes else offset.minutes
+                offset != null && offset.after && !offset.needsBase -> secs = offset.minutes * 60
+                offset != null -> return Local.RemindNoBaseTime(offset.phrase)
+                eventPhrase -> lead = 15
             }
+            if (offset == null && clock == null && repeat == null) secs = takeDuration(s)
         }
         // leftover words that belong to the time phrase, not the message
         s.take(rx("^\\s*(?:to|that|about|اني|اني|ان|انو|اعمل|علشان|عشان)$W1"))
@@ -449,11 +462,13 @@ object Nlu {
         text = Regex("\\s+(?:please|plz|لو سمحت)\\s*$", RegexOption.IGNORE_CASE).replace(text, "")
         text = Regex("^\\s*(?:at|on|in|for|الساعه|الساعة|يوم|بعد)\\s+", RegexOption.IGNORE_CASE).replace(text, "")
         text = Regex("\\s+(?:at|on|in|for|الساعه|الساعة|يوم|بعد)\\s*$", RegexOption.IGNORE_CASE).replace(text, "")
+        text = Regex("^\\s*(?:من|of)\\s+(?=(?:الحدث|الايفنت|اللعبه|kingshot|\\p{L}))", RegexOption.IGNORE_CASE).replace(text, "")
+        text = Regex("\\s+(?:ف|في|ع|على|علي|ب)\\s*$").replace(text, "")
         text = clean(text)
 
         val ms = now.timeInMillis
         val leadMs = lead * 60_000L
-        if (lead > 0 && clock != null && (repeat == null || !repeat.startsWith("every:"))) {
+        if (lead != 0 && clock != null && (repeat == null || !repeat.startsWith("every:"))) {
             val label = text.ifEmpty { "Event" }
             if (repeat != null) {
                 val rule = if (repeat == "weekly:") {
@@ -464,8 +479,9 @@ object Nlu {
                 while (ev - leadMs <= ms + 5_000 && guard++ < 10) ev = RepeatRule.next(ev, rule, ev)
                 return Local.Remind(label, ev - leadMs, rule, clock.guessed, lead)
             }
-            var ev = nextClockTime(clock, now, day)
-            if (ev - leadMs <= ms + 5_000) ev += if (day == null) 86_400_000L else 7 * 86_400_000L
+            val ev = nextClockTime(clock, now, day)
+            // Saying nothing would set a reminder for a moment that has already gone by, so say so instead.
+            if (ev - leadMs <= ms + 5_000) return Local.RemindPast(label, ev, lead)
             return Local.Remind(label, ev - leadMs, "", clock.guessed && day == null, lead)
         }
         return when {

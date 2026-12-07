@@ -117,6 +117,20 @@ object Offline {
         is Local.Alarm -> alarm(c, cmd, ar)
         Local.AlarmNoTime -> OfflineResult(t(ar, c.getString(R.string.alarm_need_time), "ده شكله منبه بس مفهمتش الساعة كام. جرب: صحيني الساعة 7:30 الصبح."))
         is Local.Remind -> remind(c, cmd, ar, now.timeInMillis)
+        is Local.RemindNoBaseTime -> OfflineResult(
+            t(
+                ar,
+                "I read \"${cmd.offset}\" as the offset, but I did not catch the time of the event. Tell me both, like: remind me 5 minutes before 3 pm.",
+                "فهمت إنك عايز تذكير ${cmd.offset}، بس مش لاقي ميعاد الحدث. قولي الميعاد كمان، مثلاً: فكرني قبل الساعة 3 بـ5 دقايق."
+            )
+        )
+        is Local.RemindPast -> OfflineResult(
+            t(
+                ar,
+                "The event is ${whenText(cmd.eventAt, now.timeInMillis, false)}, which is less than ${Math.abs(cmd.lead)} minutes from now, so a reminder ${if (cmd.lead < 0) "after" else "before"} it would be in the past. I set nothing. If you meant tomorrow, say the day too.",
+                "الحدث ${whenText(cmd.eventAt, now.timeInMillis, true)}، وأقل من ${Math.abs(cmd.lead)} دقيقة من دلوقتي، فتذكير ${if (cmd.lead < 0) "بعد" else "قبل"} الميعاد كان هيبقى في الماضي. مضبطتش حاجة. لو قصدك بكرة قولي اليوم كمان."
+            )
+        )
         is Local.RemindNoTime -> OfflineResult(
             t(
                 ar,
@@ -451,6 +465,7 @@ object Offline {
         val rep = if (r.repeat.isNotEmpty()) " (" + repeatText(r.repeat, ar) + ")" else ""
         val sb = StringBuilder(t(ar, "Reminder set for $whenT$rep: ${r.text}", "ظبطت التذكير $whenT$rep: ${r.text}"))
         if (r.lead > 0) sb.append("\n").append(t(ar, "That is ${r.lead} minutes before the event.", "ده قبل الميعاد بـ${r.lead} دقيقة."))
+        else if (r.lead < 0) sb.append("\n").append(t(ar, "That is ${-r.lead} minutes after the event.", "ده بعد الميعاد بـ${-r.lead} دقيقة."))
         if (r.guessed) sb.append("\n").append(t(ar, "No am/pm given, so I picked the next time that hour comes around.", "مقلتش ص ولا م، فاخترت أقرب ميعاد."))
         if (!sched.exact) sb.append("\n").append(t(ar, c.getString(R.string.reminder_exact_missing, whenT), "أندرويد مش مسمحلي بميعاد دقيق، فممكن يتأخر كام دقيقة. فعّل \"المنبهات والتذكيرات\" للتطبيق من إعدادات أندرويد."))
         if (!notifOk) sb.append("\n").append(t(ar, c.getString(R.string.reminder_notifications_missing), "الإشعارات مقفولة للتطبيق، فالتذكير هيتضبط بس مش هيظهر حاجة. أندرويد هيسألك دلوقتي."))

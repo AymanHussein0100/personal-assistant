@@ -380,20 +380,83 @@ object Nlu2 {
         return RoutineDefine(name, steps)
     }
 
-    // ---- "N minutes before" for event reminders ----
+    // ---- "5 minutes before the event" ----
 
-    private val numWords = mapOf("five" to 5, "ten" to 10, "fifteen" to 15, "twenty" to 20, "thirty" to 30, "خمسه" to 5, "عشره" to 10, "خمستاشر" to 15, "عشرين" to 20, "تلاتين" to 30)
+    /**
+     * A distance from an event. [minutes] is always positive; [after] says which side of the event it is on.
+     * [needsBase] is true when the phrase points at something ("before it", "قبلها") and so cannot be read
+     * as a plain delay from now.
+     */
+    data class Offset(val minutes: Int, val after: Boolean, val phrase: String, val needsBase: Boolean)
 
-    /** "15 minutes before", "قبلها بـ 15 دقيقة", "ربع ساعة قبل". Returns the lead in minutes and cuts it out. */
-    fun takeLead(s: Span): Int? {
-        s.take(rx("""$W0(\d+)\s*(?:minutes?|mins?|دقيقه|دقايق|دقائق)\s*(?:before|ahead|early|prior|قبل|قبلها|قبله)$W1"""))?.let { return it.groupValues[1].toInt() }
-        s.take(rx("""$W0(?:قبلها|قبله|قبل)\s*(?:ب|بـ)?\s*(\d+)\s*(?:دقيقه|دقايق|دقائق)$W1"""))?.let { return it.groupValues[1].toInt() }
-        s.take(rx("""$W0(?:a quarter of an hour|quarter hour|(?:ب)?ربع ساعه|(?:ب)?ربع ساعة)\s*(?:before|early|ahead|قبل|قبلها)$W1"""))?.let { return 15 }
-        s.take(rx("""$W0(?:قبلها|قبله|قبل)\s*(?:ب|بـ)?\s*ربع ساعه$W1"""))?.let { return 15 }
-        s.take(rx("""$W0(?:half an hour|half hour|(?:ب)?نص ساعه|(?:ب)?نصف ساعه)\s*(?:before|early|ahead|قبل|قبلها)$W1"""))?.let { return 30 }
-        s.take(rx("""$W0(?:قبلها|قبله|قبل)\s*(?:ب|بـ)?\s*(?:نص|نصف) ساعه$W1"""))?.let { return 30 }
-        val w = numWords.keys.joinToString("|")
-        s.take(rx("""$W0($w)\s*(?:minutes?|mins?|دقيقه|دقايق)\s*(?:before|ahead|early|قبل|قبلها)$W1"""))?.let { return numWords[it.groupValues[1]] }
+    private val offsetNums = mapOf(
+        "one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5, "six" to 6, "seven" to 7, "eight" to 8,
+        "nine" to 9, "ten" to 10, "twelve" to 12, "fifteen" to 15, "twenty" to 20, "thirty" to 30, "forty" to 40, "sixty" to 60,
+        "واحد" to 1, "اتنين" to 2, "تلات" to 3, "ثلاث" to 3, "تلاته" to 3, "اربع" to 4, "اربعه" to 4,
+        "خمس" to 5, "خمسه" to 5, "ست" to 6, "سته" to 6, "سبع" to 7, "سبعه" to 7, "تمن" to 8, "تمانيه" to 8,
+        "تسع" to 9, "تسعه" to 9, "عشر" to 10, "عشره" to 10, "خمستاشر" to 15, "عشرين" to 20, "تلاتين" to 30, "اربعين" to 40
+    )
+    private val offsetNumRe = offsetNums.keys.sortedByDescending { it.length }.joinToString("|")
+    private const val OFF_UNIT = "(?:minutes?|mins?|hours?|hrs?|days?|weeks?|دقيقه|دقايق|دقائق|ساعه|ساعات|يوم|ايام|اسبوع|اسابيع)"
+
+    /** A length of time, with no capture groups: "5 minutes", "half an hour", "بـ5 دقايق", "يومين". */
+    private val AMT = "(?:(?:نص|نصف)\\s*ساعه|half\\s*(?:an\\s*)?hour|(?:ب)?ربع\\s*ساعه|(?:a\\s+)?quarter\\s*(?:of\\s*)?(?:an\\s*)?hour|ساعتين|two\\s*hours?|دقيقتين|يومين|اسبوعين|(?:ب\u0640?)?(?:an|a|one|$offsetNumRe|\\d+)?\\s*$OFF_UNIT)"
+
+    // "قبلها" is spelled before "قبل" so the longer word wins the alternation.
+    private val DIR_BEFORE = "(?:before|ahead\\s+of|prior\\s+to|early|قبلها|قبله|قبل)"
+    private val DIR_AFTER = "(?:after|later|بعدها|بعده|بعد)"
+    private val DIR_OBJ = "(?:\\s+(?:the\\s+event|the\\s+game\\s+event|it)|\\s*(?:الحدث|الايفنت|اللعبه|الميعاد|الموعد))?"
+
+    /** Minutes in a matched length of time, or null when it cannot be read. */
+    private fun amountMinutes(raw: String): Int? {
+        var t = raw.trim()
+        // "بـ5 دقايق" and "بساعه": the preposition is stuck to the front.
+        t = Regex("^ب\u0640?\\s*").replace(t, "")
+        if (Regex("^(?:نص|نصف|half)").containsMatchIn(t)) return 30
+        if (Regex("^(?:ب)?(?:ربع|quarter)").containsMatchIn(t)) return 15
+        if (t.contains("ساعتين") || Regex("^two\\s*hours?").containsMatchIn(t)) return 120
+        if (t.contains("دقيقتين")) return 2
+        if (t.contains("يومين")) return 2880
+        if (t.contains("اسبوعين")) return 20160
+        val m = Regex("^((?:an|a|one|$offsetNumRe|\\d+))?\\s*($OFF_UNIT)").find(t) ?: return null
+        val word = m.groupValues[1]
+        val n = when {
+            word.isEmpty() || word == "a" || word == "an" || word == "one" -> 1
+            word.all { it.isDigit() } -> word.toInt()
+            else -> offsetNums[word] ?: return null
+        }
+        val u = m.groupValues[2]
+        val mult = when {
+            u.startsWith("hour") || u.startsWith("ساع") -> 60
+            u.startsWith("day") || u.startsWith("يوم") || u.startsWith("ايا") -> 1440
+            u.startsWith("week") || u.startsWith("اسب") -> 10080
+            else -> 1
+        }
+        val total = n * mult
+        return if (total > 0) total else null
+    }
+
+    /**
+     * "15 minutes before", "قبلها بـ5 دقايق", "قبل الحدث بـ10 دقايق", "بعدها بنص ساعة", "a day before".
+     * Returns the offset and cuts it out, or null when there is none.
+     */
+    fun takeOffset(s: Span): Offset? {
+        // Direction first, then the amount: "قبلها بـ5 دقايق", "ahead of half an hour".
+        s.take(rx("""$W0($DIR_BEFORE|$DIR_AFTER)$DIR_OBJ\s*(?:ب\u0640?)?\s*($AMT)$W1"""))?.let { m ->
+            val dir = m.groupValues[1].lowercase()
+            val minutes = amountMinutes(m.groupValues[2]) ?: return null
+            val isAfter = dir.startsWith("بعد") || dir == "after" || dir == "later"
+            val points = Regex("""(?:الحدث|الايفنت|اللعبه|الميعاد|الموعد|\bit\b|the\s+event|the\s+game\s+event)""").containsMatchIn(m.value.lowercase())
+            val needsBase = !isAfter || points || dir == "بعدها" || dir == "بعده"
+            return Offset(minutes, isAfter, m.value.trim(), needsBase)
+        }
+        // Amount first, then the direction: "5 minutes before", "10 دقايق قبلها".
+        s.take(rx("""$W0($AMT)\s*($DIR_BEFORE|$DIR_AFTER)(?:\s+(?:the\s+event|the\s+game\s+event|it))?$W1"""))?.let { m ->
+            val dir = m.groupValues[2].lowercase()
+            val minutes = amountMinutes(m.groupValues[1]) ?: return null
+            val isAfter = dir.startsWith("بعد") || dir == "after" || dir == "later"
+            return Offset(minutes, isAfter, m.value.trim(), true)
+        }
         return null
     }
 
