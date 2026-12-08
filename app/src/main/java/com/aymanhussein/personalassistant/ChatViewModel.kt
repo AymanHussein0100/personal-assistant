@@ -397,7 +397,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshCloudNow() {
         val app = getApplication<Application>()
         cloudConfigured = Cloud.isConfigured(app)
-        cloudEmail = Cloud.session(app)?.email ?: ""
+        cloudEmail = Cloud.context(app)?.session?.email ?: ""
         val owner = Cloud.ownerKey(app)
         cloudLastSync = cloudPrefs().getLong(Scope.lastSyncKey(owner), 0L)
         localOnlyTasks = if (owner == null) 0 else (OfflineStore.listsUnowned(app).lists["tasks"]?.size ?: 0)

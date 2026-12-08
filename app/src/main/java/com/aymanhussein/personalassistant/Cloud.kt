@@ -93,24 +93,18 @@ object Cloud {
 
     // ---------------------------------------------------------------- session
 
-    fun session(c: Context): Session? = try {
-        val raw = SecureStore.getCloudSession(c) ?: return null
-        val o = JSONObject(raw)
-        val access = o.optString("a")
-        if (access.isEmpty()) null
-        else Session(access, o.optString("r"), o.optString("u"), o.optString("e"), o.optLong("x"))
-    } catch (e: Exception) {
-        null
-    }
+    /** The session that belongs to this exact project, or null. */
+    fun session(c: Context, project: Project): Session? =
+        SessionBook.sessionFor(SecureStore.getCloudSession(c), project.base)
 
-    fun isSignedIn(c: Context): Boolean = session(c) != null
+    fun isSignedIn(c: Context): Boolean = context(c) != null
 
-    /** Project plus session, taken as one snapshot. Null when either is missing. */
-    fun context(c: Context): CloudContext? {
-        val p = projectNow(c) ?: return null
-        val s = session(c) ?: return null
-        return CloudContext(p, s)
-    }
+    /**
+     * Project plus session, taken as one snapshot. The session must belong to that project, so a
+     * freshly saved project with an older project's session yields null: signed out, not mixed.
+     */
+    fun context(c: Context): CloudContext? =
+        SessionBook.context(url(c), key(c), SecureStore.getCloudSession(c))
 
     /** The same, with the session refreshed first if it is about to expire. */
     fun liveContext(c: Context): CloudContext? {
@@ -144,17 +138,18 @@ object Cloud {
         )
     }
 
-    private fun storeSession(c: Context, s: Session) {
-        SecureStore.saveCloudSession(
-            c,
-            JSONObject().put("a", s.access).put("r", s.refresh).put("u", s.userId)
-                .put("e", s.email).put("x", s.expiresAt).toString()
-        )
+    private fun storeSession(c: Context, project: Project, s: Session) {
+        SecureStore.saveCloudSession(c, SessionBook.put(SecureStore.getCloudSession(c), project.base, s))
     }
 
     fun signOut(c: Context) {
         val ctx = context(c)
-        SecureStore.clearCloudSession(c)
+        // Only this project's session goes: another project's sign-in, if there is one, stays.
+        if (ctx != null) {
+            SecureStore.saveCloudSession(c, SessionBook.remove(SecureStore.getCloudSession(c), ctx.project.base))
+        } else {
+            SecureStore.clearCloudSession(c)
+        }
         if (ctx != null) {
             try {
                 send(request(ctx, "POST", "/auth/v1/logout", null))
@@ -174,7 +169,7 @@ object Cloud {
         val s = sessionFrom(JSONObject(r.body)) ?: return "The sign-in reply was not understood."
         // Only keep it if the project did not change while the request was in flight.
         if (projectNow(c)?.base != p.base) return "The project changed during sign-in. Try again."
-        storeSession(c, s)
+        storeSession(c, p, s)
         return null
     }
 
@@ -187,7 +182,7 @@ object Cloud {
         if (!o.has("access_token")) return "Account created. Confirm the email that was sent, then sign in."
         val s = sessionFrom(o) ?: return "The sign-up reply was not understood."
         if (projectNow(c)?.base != p.base) return "The project changed during sign-up. Try again."
-        storeSession(c, s)
+        storeSession(c, p, s)
         return null
     }
 
@@ -202,7 +197,7 @@ object Cloud {
         val r = send(authRequest(ctx.project, "POST", "/auth/v1/token?grant_type=refresh_token", body))
         if (r.code !in 200..299) return null
         val s = sessionFrom(JSONObject(r.body)) ?: return null
-        if (sameIdentity(ctx, context(c))) storeSession(c, s)
+        if (sameIdentity(ctx, context(c))) storeSession(c, ctx.project, s)
         return ctx.withSession(s)
     }
 

@@ -2,6 +2,7 @@ package com.aymanhussein.personalassistant
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -279,5 +280,34 @@ class TwoAccountTest {
         assertEquals("a redirect carried the token to another host", 0, reached.get())
         target.close()
         front.close()
+    }
+
+    @Test fun aSessionOnlyEverPairsWithItsOwnProject() {
+        val a = ctxOf(ownerA, projectA)
+
+        // He signs in on project A.
+        var store: String? = SessionBook.put(null, projectA.base, a.session)
+        val onA = SessionBook.context(projectA.base, projectA.key, store)
+        assertNotNull(onA)
+        assertEquals(a.session.access, onA!!.session.access)
+
+        // He then saves a different project. A's token must not be usable there, and a lookalike
+        // address must not produce a context at all, so no request can leave with a foreign token.
+        assertNull(SessionBook.context(projectB.base, projectB.key, store))
+        assertNull(SessionBook.context("https://evil.supabase.co.attacker.test", "pub-x", store))
+
+        // Signing in on B keeps the two apart, each project with its own token.
+        val bSession = a.session.copy(access = "token-for-b", refresh = "refresh-for-b")
+        store = SessionBook.put(store, projectB.base, bSession)
+        val onB = SessionBook.context(projectB.base, projectB.key, store)
+        assertNotNull(onB)
+        assertEquals(projectB.base, onB!!.project.base)
+        assertEquals("token-for-b", onB.session.access)
+        assertEquals(a.session.access, SessionBook.context(projectA.base, projectA.key, store)!!.session.access)
+
+        // Signing out of A leaves B's sign-in alone, and the other way round.
+        store = SessionBook.remove(store, projectA.base)
+        assertNull(SessionBook.context(projectA.base, projectA.key, store))
+        assertNotNull(SessionBook.context(projectB.base, projectB.key, store))
     }
 }

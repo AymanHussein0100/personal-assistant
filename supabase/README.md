@@ -41,3 +41,10 @@ publishable key and the signed-in session together, taken when the work started.
 the current project or session for a request, so a project switch or a sign-out mid-flight
 cannot send one project's rows to another project or with another person's token. Redirects are
 not followed, so a 30x cannot carry the token to a different host.
+
+## One session per project
+
+Sessions are filed by the project they were obtained from. A saved session is only ever used
+with its own project, so pasting a different project's URL leaves the phone signed out there
+until he signs in on that project. A project is never paired with another project's token, and
+signing out of one project does not sign out of another.
