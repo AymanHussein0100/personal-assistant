@@ -33,3 +33,11 @@ person's, and a sync only ever reads, sends and files under the account it start
 Tasks recorded before there was any account stay in the phone's own, ownerless list. They are
 never adopted by whichever account signs in next; Settings shows how many there are and a
 button to move them into the account, and nothing moves until that button is pressed.
+
+## One pinned context per sync
+
+Every request is built from a single immutable context that holds the project address, the
+publishable key and the signed-in session together, taken when the work started. Nothing reads
+the current project or session for a request, so a project switch or a sign-out mid-flight
+cannot send one project's rows to another project or with another person's token. Redirects are
+not followed, so a 30x cannot carry the token to a different host.
